@@ -660,7 +660,7 @@
       }
 
       // --- Custom SVG Charts ---
-      function HockeyStickChart({ N, mu, cva, cvs, currentRho, currentEWq, wqTarget }) {
+      function WaitVsUtilizationChart({ N, mu, cva, cvs, currentRho, currentEWq, wqTarget }) {
         const width = 620;
         const height = 250;
         const pad = { top: 20, right: 24, bottom: 38, left: 54 };
@@ -996,7 +996,7 @@
         const [cva, setCva] = useState(1.0);
         const [cvs, setCvs] = useState(1.0);
         const [wqTarget, setWqTarget] = useState(0.33);
-        const [chartMode, setChartMode] = useState('hockey');
+        const [chartMode, setChartMode] = useState('utilization');
 
         const applyPreset = (preset) => {
           setActivePresetId(preset.id);
@@ -1044,7 +1044,7 @@
           }
           if (metrics.rho >= 0.9 || metrics.EWq > wqTarget * 3) {
             return {
-              label: 'Hockey-Stick Danger',
+              label: 'High Utilization (ρ ≥ 90%)',
               bg: 'bg-[#C32E37]',
               text: 'text-white',
               icon: 'alert',
@@ -1052,7 +1052,7 @@
           }
           if (metrics.varFactor > 1.25 && metrics.EWq > wqTarget) {
             return {
-              label: 'Variability Crunch',
+              label: 'High Variability Impact',
               bg: 'bg-amber-500',
               text: 'text-[#003056]',
               icon: 'activity',
@@ -1680,12 +1680,12 @@
                       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                         <div>
                           <h3 className="text-sm font-extrabold text-[#003056]">
-                            {chartMode === 'hockey'
-                              ? 'Non-Linear Congestion: E[Wq] vs. Utilization (ρ)'
+                            {chartMode === 'utilization'
+                              ? 'Expected Waiting Time E[Wq] vs. Utilization (ρ)'
                               : 'Capacity Sizing: Expected Wait E[Wq] by Server Count (N)'}
                           </h3>
                           <p className="text-[11px] text-[#003056]/65">
-                            {chartMode === 'hockey'
+                            {chartMode === 'utilization'
                               ? 'Dashed gray curves show low variability (CVₐ = CVₛ = 0.25) vs. high variability (CVₐ = CVₛ = 1.5).'
                               : 'Green bars meet your target SLA; dark blue highlights the minimum staffing threshold N*.'}
                           </p>
@@ -1693,9 +1693,9 @@
 
                         <div className="inline-flex bg-[#F7F8FA] p-1 rounded-[4px] border border-[#B3B6B9]">
                           <button
-                            onClick={() => setChartMode('hockey')}
+                            onClick={() => setChartMode('utilization')}
                             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[3px] text-xs font-bold transition-colors cursor-pointer ${
-                              chartMode === 'hockey'
+                              chartMode === 'utilization'
                                 ? 'bg-[#003056] text-white'
                                 : 'text-[#003056]/75 hover:text-[#003056]'
                             }`}
@@ -1717,8 +1717,8 @@
                         </div>
                       </div>
 
-                      {chartMode === 'hockey' ? (
-                        <HockeyStickChart
+                      {chartMode === 'utilization' ? (
+                        <WaitVsUtilizationChart
                           N={N}
                           mu={mu}
                           cva={cva}
