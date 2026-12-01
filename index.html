@@ -119,6 +119,19 @@
                 <line x1="17" y1="16" x2="23" y2="16" />
               </svg>
             );
+          case 'play':
+            return (
+              <svg {...props} fill="currentColor">
+                <polygon points="6 3 20 12 6 21 6 3" />
+              </svg>
+            );
+          case 'pause':
+            return (
+              <svg {...props} fill="currentColor">
+                <rect x="6" y="4" width="4" height="16" rx="1" />
+                <rect x="14" y="4" width="4" height="16" rx="1" />
+              </svg>
+            );
           case 'reset':
             return (
               <svg {...props}>
@@ -349,8 +362,9 @@
         },
       ];
 
-      // --- Discrete-Event Mini-Queue Simulation with Sim Clock & Speed ---
+      // --- Discrete-Event Mini-Queue Simulation with Pause/Resume, Sim Clock & Speed ---
       function MiniQueueVisualizer({ m, ta, ts, ca, cs, u, theoreticalLq, unstable }) {
+        const [isRunning, setIsRunning] = useState(true);
         const [simSpeed, setSimSpeed] = useState(5); // simulated minutes per real second
         const [simState, setSimState] = useState(() => ({
           simTime: 0,
@@ -362,7 +376,7 @@
         const engineRef = useRef({
           simTime: 0,
           queueCount: 0,
-          servers: Array(m).fill(0), // remaining service time per server (0 = idle)
+          servers: Array(m).fill(0),
           nextArrivalIn: sampleInterval(ta, ca),
         });
 
@@ -401,11 +415,13 @@
           eng.nextArrivalIn = Math.min(eng.nextArrivalIn, sampleInterval(ta, ca));
         }, [m, ta, ts, ca, cs]);
 
-        // Advance discrete-event simulation every 100ms
+        // Advance discrete-event simulation every 100ms when running
         useEffect(() => {
+          if (!isRunning) return;
+
           const interval = setInterval(() => {
             const eng = engineRef.current;
-            let remainingDt = 0.1 * simSpeed; // simulated minutes elapsed this tick
+            let remainingDt = 0.1 * simSpeed;
             let guard = 0;
 
             while (remainingDt > 1e-7 && guard < 2000) {
@@ -466,7 +482,16 @@
           }, 100);
 
           return () => clearInterval(interval);
-        }, [simSpeed, ta, ts, ca, cs]);
+        }, [isRunning, simSpeed, ta, ts, ca, cs]);
+
+        // Estimate steady-state warm-up horizon: proportional to ts / (1 - u)^2
+        const warmupHorizon = useMemo(() => {
+          if (unstable) return Infinity;
+          const denom = Math.max(0.002, Math.pow(1 - u, 2));
+          return Math.min(300, Math.max(ts * 2, (ts / denom) * 0.15));
+        }, [ts, u, unstable]);
+
+        const isWarmup = !unstable && simState.simTime < warmupHorizon;
 
         const visibleDots = Math.min(simState.queueCount, 14);
         const overflowDots = Math.max(0, simState.queueCount - 14);
@@ -484,10 +509,41 @@
                   <Icon name="clock" className="w-3 h-3 text-[#5F7A36]" />
                   <span>t = {simState.simTime.toFixed(1)} sim min</span>
                 </span>
+                <span
+                  className={`px-2 py-0.5 rounded-[3px] text-[10px] font-extrabold uppercase tracking-wide ${
+                    unstable
+                      ? 'bg-[#C32E37]/15 text-[#C32E37]'
+                      : isWarmup
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-[#94B166]/25 text-[#5F7A36]'
+                  }`}
+                  title={
+                    unstable
+                      ? 'Arrival rate exceeds capacity (u ≥ 100%); no steady state exists.'
+                      : isWarmup
+                      ? 'System started empty at t = 0; queue is still warming up toward Kingman steady-state Lq.'
+                      : 'Past initial transient warm-up; queue fluctuates around Kingman steady-state Lq.'
+                  }
+                >
+                  {unstable ? 'No Steady State' : isWarmup ? 'Warm-up Phase' : 'Steady-State Regime'}
+                </span>
               </div>
 
-              {/* Sim Speed Switcher & Reset */}
-              <div className="flex items-center gap-2">
+              {/* Play/Pause, Sim Speed Switcher & Reset */}
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setIsRunning((r) => !r)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-[4px] border text-[11px] font-extrabold transition-colors cursor-pointer ${
+                    isRunning
+                      ? 'bg-[#003056] text-white border-[#003056] hover:bg-[#264F6F]'
+                      : 'bg-[#94B166] text-[#003056] border-[#003056] hover:bg-[#94B166]/85'
+                  }`}
+                  title={isRunning ? 'Pause simulation' : 'Resume simulation'}
+                >
+                  <Icon name={isRunning ? 'pause' : 'play'} className="w-3 h-3" />
+                  <span>{isRunning ? 'Pause' : 'Resume'}</span>
+                </button>
+
                 <div className="inline-flex items-center bg-[#F7F8FA] p-0.5 rounded-[4px] border border-[#B3B6B9]">
                   <span className="text-[10px] font-bold uppercase text-[#003056]/65 px-1.5">
                     Sim/s:
@@ -507,6 +563,7 @@
                     </button>
                   ))}
                 </div>
+
                 <button
                   onClick={resetSim}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-[4px] border border-[#B3B6B9] bg-[#F7F8FA] hover:bg-[#E5EAEE] text-[11px] font-bold text-[#003056] cursor-pointer"
@@ -524,7 +581,11 @@
               <div className="flex flex-col items-center shrink-0 px-1.5">
                 <span className="text-[10px] font-bold uppercase text-[#003056]/70">Arrivals</span>
                 <div className="flex items-center gap-1 mt-0.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#94B166] animate-pulse" />
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full bg-[#94B166] ${
+                      isRunning ? 'animate-pulse' : 'opacity-60'
+                    }`}
+                  />
                   <Icon name="arrow" className="w-3.5 h-3.5 text-[#003056]" />
                 </div>
                 <span className="text-[10px] font-bold text-[#5F7A36] tabular-nums mt-0.5">
