@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Kingman’s Formula | University of Mannheim</title>
+    <title>Kingman’s Formula | OPM 301 · University of Mannheim</title>
 
     <!-- Google Fonts: Source Sans 3 -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -271,68 +271,64 @@
         return sampleGamma(k) * theta;
       }
 
-      // --- Queueing Math Helpers (Classic G/G/m Kingman VUT Approximation) ---
-      function calcKingman({ m, ta, ts, ca, cs }) {
-        const lambda = 1 / ta;
-        const mu = 1 / ts;
-        const u = ts / (m * ta);
+      // --- OPM 301 Kingman Formula (Multi-server Queue: N Parallel Servers, Single Line) ---
+      // E[Wq] ≈ ((cv_a^2 + cv_s^2) / 2) * (rho^(sqrt(2*(N+1)) - 1) / (N * (1 - rho))) * (1 / mu)
+      // with rho = lambda^total / (N * mu)
+      function calcKingman({ N, lambdaTotal, mu, cva, cvs }) {
+        const rho = lambdaTotal / (N * mu);
+        const varFactor = (cva * cva + cvs * cvs) / 2;
+        const serviceTimeMean = 1 / mu;
 
-        if (u >= 1) {
+        if (rho >= 1) {
           return {
-            lambda,
-            mu,
-            u,
+            rho,
             unstable: true,
-            V: (ca * ca + cs * cs) / 2,
-            U: Infinity,
-            T: ts / m,
-            Wq: Infinity,
-            W: Infinity,
-            Lq: Infinity,
-            L: Infinity,
+            varFactor,
+            utilFactor: Infinity,
+            serviceTimeMean,
+            EWq: Infinity,
+            EW: Infinity,
+            ELq: Infinity,
+            EL: Infinity,
           };
         }
 
-        const V = (ca * ca + cs * cs) / 2;
-        const exponent = Math.sqrt(2 * (m + 1)) - 1;
-        const U = Math.pow(u, exponent) / (1 - u);
-        const T = ts / m;
-        const Wq = V * U * T;
-        const W = Wq + ts;
-        const Lq = lambda * Wq;
-        const L = lambda * W;
+        const exponent = Math.sqrt(2 * (N + 1)) - 1;
+        const utilFactor = Math.pow(rho, exponent) / (N * (1 - rho));
+        const EWq = varFactor * utilFactor * serviceTimeMean;
+        const EW = EWq + serviceTimeMean;
+        const ELq = lambdaTotal * EWq;
+        const EL = lambdaTotal * EW;
 
         return {
-          lambda,
-          mu,
-          u,
+          rho,
           unstable: false,
-          V,
-          U,
-          T,
-          Wq,
-          W,
-          Lq,
-          L,
+          varFactor,
+          utilFactor,
+          serviceTimeMean,
+          EWq,
+          EW,
+          ELq,
+          EL,
         };
       }
 
       // Erlang-C & Exponential Waiting Time Tail P(Wq <= Y)
-      function calcServiceLevelProb(m, lambda, mu, yMinutes) {
-        const u = lambda / (m * mu);
-        if (u >= 1) return 0;
-        const a = lambda / mu;
+      function calcServiceLevelProb(N, lambdaTotal, mu, yMinutes) {
+        const rho = lambdaTotal / (N * mu);
+        if (rho >= 1) return 0;
+        const a = lambdaTotal / mu;
 
         let sum = 0;
         let term = 1;
-        for (let k = 0; k < m; k++) {
+        for (let k = 0; k < N; k++) {
           if (k > 0) term = (term * a) / k;
           sum += term;
         }
-        const mTerm = ((term * a) / m) * (1 / (1 - u));
-        const p0 = 1 / (sum + mTerm);
-        const pWait = mTerm * p0;
-        const prob = 1 - pWait * Math.exp(-m * mu * (1 - u) * yMinutes);
+        const nTerm = ((term * a) / N) * (1 / (1 - rho));
+        const p0 = 1 / (sum + nTerm);
+        const pWait = nTerm * p0;
+        const prob = 1 - pWait * Math.exp(-N * mu * (1 - rho) * yMinutes);
         return Math.max(0, Math.min(1, prob));
       }
 
@@ -340,82 +336,87 @@
       const PRESETS = [
         {
           id: 'mp-30',
-          name: 'Marco Pueblo (m=30)',
-          subtitle: 'u = 99.1% · Extreme Wait',
-          m: 30,
-          ta: +(1 / 7.43).toFixed(4),
-          ts: 4.0,
-          ca: 1.0,
-          cs: 1.0,
+          name: 'Marco Pueblo (N = 30)',
+          subtitle: 'ρ = 99.1% · Extreme Wait',
+          N: 30,
+          lambdaTotal: 7.43,
+          mu: 0.25,
+          cva: 1.0,
+          cvs: 1.0,
           wqTarget: 0.33,
         },
         {
           id: 'mp-37',
-          name: 'Marco Pueblo SLA (m=37)',
-          subtitle: 'u = 80.3% · Meets SLA',
-          m: 37,
-          ta: +(1 / 7.43).toFixed(4),
-          ts: 4.0,
-          ca: 1.0,
-          cs: 1.0,
+          name: 'Marco Pueblo SLA (N = 37)',
+          subtitle: 'ρ = 80.3% · Meets SLA',
+          N: 37,
+          lambdaTotal: 7.43,
+          mu: 0.25,
+          cva: 1.0,
+          cvs: 1.0,
           wqTarget: 0.33,
         },
       ];
 
-      // --- Discrete-Event Mini-Queue Simulation with Pause/Resume, Sim Clock & Speed ---
-      function MiniQueueVisualizer({ m, ta, ts, ca, cs, u, theoreticalLq, unstable }) {
+      // --- Discrete-Event Multi-Server Queue Simulation (N Parallel Servers, Single Line) ---
+      function MiniQueueVisualizer({ N, lambdaTotal, mu, cva, cvs, rho, theoreticalELq, unstable }) {
         const [isRunning, setIsRunning] = useState(true);
-        const [simSpeed, setSimSpeed] = useState(5); // simulated minutes per real second
+        const [simSpeed, setSimSpeed] = useState(5);
         const [simState, setSimState] = useState(() => ({
           simTime: 0,
           queueCount: 0,
           busyCount: 0,
-          serverStates: Array(m).fill(false),
+          serverStates: Array(N).fill(false),
         }));
 
         const engineRef = useRef({
           simTime: 0,
           queueCount: 0,
-          servers: Array(m).fill(0),
-          nextArrivalIn: sampleInterval(ta, ca),
+          servers: Array(N).fill(0),
+          nextArrivalIn: sampleInterval(1 / lambdaTotal, cva),
         });
 
         const resetSim = () => {
           engineRef.current = {
             simTime: 0,
             queueCount: 0,
-            servers: Array(m).fill(0),
-            nextArrivalIn: sampleInterval(ta, ca),
+            servers: Array(N).fill(0),
+            nextArrivalIn: sampleInterval(1 / lambdaTotal, cva),
           };
           setSimState({
             simTime: 0,
             queueCount: 0,
             busyCount: 0,
-            serverStates: Array(m).fill(false),
+            serverStates: Array(N).fill(false),
           });
         };
 
         useEffect(() => {
           const eng = engineRef.current;
-          if (eng.servers.length < m) {
-            const extra = m - eng.servers.length;
+          const meanInterarrival = 1 / lambdaTotal;
+          const meanService = 1 / mu;
+          if (eng.servers.length < N) {
+            const extra = N - eng.servers.length;
             const added = Array(extra).fill(0);
             for (let i = 0; i < extra && eng.queueCount > 0; i++) {
               eng.queueCount -= 1;
-              added[i] = sampleInterval(ts, cs);
+              added[i] = sampleInterval(meanService, cvs);
             }
             eng.servers = [...eng.servers, ...added];
-          } else if (eng.servers.length > m) {
-            const removed = eng.servers.slice(m);
+          } else if (eng.servers.length > N) {
+            const removed = eng.servers.slice(N);
             const displaced = removed.filter((rem) => rem > 0).length;
-            eng.servers = eng.servers.slice(0, m);
+            eng.servers = eng.servers.slice(0, N);
             eng.queueCount += displaced;
           }
-          eng.nextArrivalIn = Math.min(eng.nextArrivalIn, sampleInterval(ta, ca));
-        }, [m, ta, ts, ca, cs]);
+          eng.nextArrivalIn = Math.min(eng.nextArrivalIn, sampleInterval(meanInterarrival, cva));
+        }, [N, lambdaTotal, mu, cva, cvs]);
 
         useEffect(() => {
           if (!isRunning) return;
+
+          const meanInterarrival = 1 / lambdaTotal;
+          const meanService = 1 / mu;
 
           const interval = setInterval(() => {
             const eng = engineRef.current;
@@ -452,17 +453,17 @@
                 if (eng.nextArrivalIn <= 1e-7) {
                   const idleIdx = eng.servers.findIndex((rem) => rem <= 1e-7);
                   if (idleIdx !== -1) {
-                    eng.servers[idleIdx] = sampleInterval(ts, cs);
+                    eng.servers[idleIdx] = sampleInterval(meanService, cvs);
                   } else if (eng.queueCount < 500) {
                     eng.queueCount += 1;
                   }
-                  eng.nextArrivalIn = sampleInterval(ta, ca);
+                  eng.nextArrivalIn = sampleInterval(meanInterarrival, cva);
                 }
 
                 if (minServerIdx !== -1 && eng.servers[minServerIdx] <= 1e-7) {
                   if (eng.queueCount > 0) {
                     eng.queueCount -= 1;
-                    eng.servers[minServerIdx] = sampleInterval(ts, cs);
+                    eng.servers[minServerIdx] = sampleInterval(meanService, cvs);
                   } else {
                     eng.servers[minServerIdx] = 0;
                   }
@@ -480,7 +481,7 @@
           }, 100);
 
           return () => clearInterval(interval);
-        }, [isRunning, simSpeed, ta, ts, ca, cs]);
+        }, [isRunning, simSpeed, lambdaTotal, mu, cva, cvs]);
 
         const visibleDots = Math.min(simState.queueCount, 14);
         const overflowDots = Math.max(0, simState.queueCount - 14);
@@ -492,7 +493,7 @@
               <div className="flex flex-wrap items-center gap-2">
                 <Icon name="activity" className="w-4 h-4 text-[#003056]" />
                 <span className="text-xs font-extrabold uppercase tracking-wider text-[#003056]">
-                  Live G/G/{m} Simulation
+                  Multi-server Queue: N = {N} Parallel Servers, Single Line
                 </span>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[3px] bg-[#E5EAEE] border border-[#003056]/30 text-[11px] font-extrabold text-[#003056] tabular-nums">
                   <Icon name="clock" className="w-3 h-3 text-[#5F7A36]" />
@@ -546,7 +547,7 @@
               </div>
             </div>
 
-            {/* Flow Track */}
+            {/* Flow Track Matching Slide Schematic: Arrivals (λ^total) -> Queue -> Servers 1..N (μ) */}
             <div className="flex items-center gap-2 bg-[#F7F8FA] border border-[#B3B6B9] rounded-[4px] p-2.5 overflow-x-auto">
               {/* Arrivals */}
               <div className="flex flex-col items-center shrink-0 px-1.5">
@@ -560,36 +561,41 @@
                   <Icon name="arrow" className="w-3.5 h-3.5 text-[#003056]" />
                 </div>
                 <span className="text-[10px] font-bold text-[#5F7A36] tabular-nums mt-0.5">
-                  {(1 / ta).toFixed(2)}/m
+                  <MathBlock tex={`\\lambda^{\\text{total}} = ${lambdaTotal.toFixed(2)}`} />
                 </span>
               </div>
 
-              {/* Waiting Buffer */}
+              {/* Single Line Queue */}
               <div className="flex-1 min-w-[150px] bg-white border border-dashed border-[#003056]/50 rounded-[4px] px-2.5 py-2 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {simState.queueCount === 0 ? (
-                    <span className="text-xs italic text-[#B3B6B9]">Empty queue (0 waiting)</span>
-                  ) : (
-                    <>
-                      {Array.from({ length: visibleDots }).map((_, idx) => (
-                        <span
-                          key={idx}
-                          className={`w-2.5 h-2.5 rounded-full ${
-                            unstable || u >= 0.9
-                              ? 'bg-[#C32E37]'
-                              : u >= 0.78
-                              ? 'bg-amber-500'
-                              : 'bg-[#003056]'
-                          }`}
-                        />
-                      ))}
-                      {overflowDots > 0 && (
-                        <span className="text-[11px] font-extrabold text-[#C32E37] tabular-nums">
-                          +{overflowDots}
-                        </span>
-                      )}
-                    </>
-                  )}
+                <div>
+                  <div className="text-[9px] font-bold uppercase tracking-wider text-[#003056]/55 mb-1">
+                    Queue (Single Line)
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {simState.queueCount === 0 ? (
+                      <span className="text-xs italic text-[#B3B6B9]">Empty (0 waiting)</span>
+                    ) : (
+                      <>
+                        {Array.from({ length: visibleDots }).map((_, idx) => (
+                          <span
+                            key={idx}
+                            className={`w-2.5 h-2.5 rounded-full ${
+                              unstable || rho >= 0.9
+                                ? 'bg-[#C32E37]'
+                                : rho >= 0.78
+                                ? 'bg-amber-500'
+                                : 'bg-[#003056]'
+                            }`}
+                          />
+                        ))}
+                        {overflowDots > 0 && (
+                          <span className="text-[11px] font-extrabold text-[#C32E37] tabular-nums">
+                            +{overflowDots}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 <div className="text-right shrink-0">
@@ -597,21 +603,24 @@
                     {simState.queueCount} in queue
                   </div>
                   <div className="text-[10px] font-semibold text-[#003056]/60 tabular-nums">
-                    Kingman Lq: {unstable ? '∞' : theoreticalLq.toFixed(1)}
+                    Kingman E[Lq]: {unstable ? '∞' : theoreticalELq.toFixed(1)}
                   </div>
                 </div>
               </div>
 
               <Icon name="arrow" className="w-4 h-4 text-[#003056] shrink-0" />
 
-              {/* Parallel Servers */}
+              {/* N Parallel Servers */}
               <div className="flex flex-col items-end shrink-0">
+                <span className="text-[9px] font-bold uppercase tracking-wider text-[#003056]/55 mb-0.5">
+                  Servers 1 … {N} (each μ = {mu.toFixed(2)})
+                </span>
                 <div className="flex items-center gap-1">
-                  {m <= 12 ? (
+                  {N <= 12 ? (
                     simState.serverStates.slice(0, 12).map((isBusy, i) => (
                       <div
                         key={i}
-                        title={`Server ${i + 1}: ${isBusy ? 'Busy' : 'Idle'}`}
+                        title={`Server ${i + 1} (μ = ${mu.toFixed(2)}): ${isBusy ? 'Busy' : 'Idle'}`}
                         className={`w-5 h-7 rounded-[3px] border text-[10px] font-bold flex items-center justify-center transition-colors duration-150 ${
                           isBusy
                             ? unstable
@@ -633,16 +642,16 @@
                           }`}
                         />
                       ))}
-                      {m > 40 && (
+                      {N > 40 && (
                         <span className="col-span-10 text-[9px] text-center font-bold text-[#003056]">
-                          +{m - 40} more
+                          +{N - 40} more
                         </span>
                       )}
                     </div>
                   )}
                 </div>
                 <span className="text-[10px] font-semibold text-[#003056]/70 tabular-nums mt-1">
-                  {simState.busyCount}/{m} busy (target {(Math.min(1, u) * 100).toFixed(1)}%)
+                  {simState.busyCount}/{N} busy (ρ = {(Math.min(1, rho) * 100).toFixed(1)}%)
                 </span>
               </div>
             </div>
@@ -651,7 +660,7 @@
       }
 
       // --- Custom SVG Charts ---
-      function HockeyStickChart({ m, ts, ca, cs, currentU, currentWq, wqTarget }) {
+      function HockeyStickChart({ N, mu, cva, cvs, currentRho, currentEWq, wqTarget }) {
         const width = 620;
         const height = 250;
         const pad = { top: 20, right: 24, bottom: 38, left: 54 };
@@ -663,34 +672,34 @@
         const pointsHigh = [];
 
         for (let pct = 2; pct <= 98; pct += 2) {
-          const u = pct / 100;
-          const exp = Math.sqrt(2 * (m + 1)) - 1;
-          const U = Math.pow(u, exp) / (1 - u);
-          const T = ts / m;
-          const vMain = (ca * ca + cs * cs) / 2;
+          const rho = pct / 100;
+          const exp = Math.sqrt(2 * (N + 1)) - 1;
+          const utilFactor = Math.pow(rho, exp) / (N * (1 - rho));
+          const serviceMean = 1 / mu;
+          const vMain = (cva * cva + cvs * cvs) / 2;
           const vLow = (0.25 * 0.25 + 0.25 * 0.25) / 2;
           const vHigh = (1.5 * 1.5 + 1.5 * 1.5) / 2;
 
-          pointsMain.push({ u, wq: vMain * U * T });
-          pointsLow.push({ u, wq: vLow * U * T });
-          pointsHigh.push({ u, wq: vHigh * U * T });
+          pointsMain.push({ rho, wq: vMain * utilFactor * serviceMean });
+          pointsLow.push({ rho, wq: vLow * utilFactor * serviceMean });
+          pointsHigh.push({ rho, wq: vHigh * utilFactor * serviceMean });
         }
 
         const refMax = Math.max(
           wqTarget * 1.6,
-          Number.isFinite(currentWq) ? currentWq * 1.35 : 10,
+          Number.isFinite(currentEWq) ? currentEWq * 1.35 : 10,
           pointsMain[Math.floor(pointsMain.length * 0.88)]?.wq || 5,
           2
         );
         const yMax = Math.min(Math.max(refMax, 1), 120);
 
-        const toX = (u) => pad.left + Math.min(1, Math.max(0, u)) * plotW;
+        const toX = (rho) => pad.left + Math.min(1, Math.max(0, rho)) * plotW;
         const toY = (wq) => pad.top + plotH - (Math.min(yMax, Math.max(0, wq)) / yMax) * plotH;
 
         const buildPath = (pts) =>
           pts
             .filter((p) => p.wq <= yMax * 1.15)
-            .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${toX(p.u).toFixed(1)} ${toY(p.wq).toFixed(1)}`)
+            .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${toX(p.rho).toFixed(1)} ${toY(p.wq).toFixed(1)}`)
             .join(' ');
 
         const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => f * yMax);
@@ -729,23 +738,23 @@
               </g>
             ))}
 
-            {xTicks.map((uVal, i) => (
+            {xTicks.map((rhoVal, i) => (
               <g key={i}>
                 <line
-                  x1={toX(uVal)}
+                  x1={toX(rhoVal)}
                   y1={pad.top}
-                  x2={toX(uVal)}
+                  x2={toX(rhoVal)}
                   y2={pad.top + plotH}
                   stroke="#B3B6B9"
                   strokeOpacity="0.3"
                 />
                 <text
-                  x={toX(uVal)}
+                  x={toX(rhoVal)}
                   y={pad.top + plotH + 16}
                   textAnchor="middle"
                   className="text-[10px] fill-[#003056]/70 font-semibold tabular-nums"
                 >
-                  {Math.round(uVal * 100)}%
+                  {Math.round(rhoVal * 100)}%
                 </text>
               </g>
             ))}
@@ -776,22 +785,22 @@
             <path d={buildPath(pointsHigh)} fill="none" stroke="#B3B6B9" strokeWidth="1.5" strokeDasharray="2 3" />
             <path d={buildPath(pointsMain)} fill="none" stroke="#003056" strokeWidth="3" />
 
-            {currentU < 1 && Number.isFinite(currentWq) && (
+            {currentRho < 1 && Number.isFinite(currentEWq) && (
               <g>
                 <line
-                  x1={toX(currentU)}
+                  x1={toX(currentRho)}
                   y1={pad.top}
-                  x2={toX(currentU)}
+                  x2={toX(currentRho)}
                   y2={pad.top + plotH}
                   stroke="#003056"
                   strokeOpacity="0.35"
                   strokeDasharray="3 3"
                 />
                 <circle
-                  cx={toX(currentU)}
-                  cy={toY(currentWq)}
+                  cx={toX(currentRho)}
+                  cy={toY(currentEWq)}
                   r="6.5"
-                  fill={currentWq <= wqTarget ? '#94B166' : '#C32E37'}
+                  fill={currentEWq <= wqTarget ? '#94B166' : '#C32E37'}
                   stroke="#003056"
                   strokeWidth="2.5"
                 />
@@ -804,7 +813,7 @@
               textAnchor="middle"
               className="text-[11px] font-bold fill-[#003056]"
             >
-              Server Utilization (u = ts / (m · ta))
+              Utilization (ρ = λᵗᵒᵗᵃˡ / (N · μ))
             </text>
             <text
               x={14}
@@ -813,31 +822,31 @@
               transform={`rotate(-90 14 ${pad.top + plotH / 2})`}
               className="text-[11px] font-bold fill-[#003056]"
             >
-              Wait Wq (min)
+              E[Wq] (min)
             </text>
           </svg>
         );
       }
 
-      function StaffingBarChart({ m, ta, ts, ca, cs, wqTarget, mStar }) {
+      function StaffingBarChart({ N, lambdaTotal, mu, cva, cvs, wqTarget, NStar }) {
         const width = 620;
         const height = 250;
         const pad = { top: 20, right: 24, bottom: 38, left: 54 };
         const plotW = width - pad.left - pad.right;
         const plotH = height - pad.top - pad.bottom;
 
-        const minStability = Math.floor(ts / ta) + 1;
-        const centerM = Math.max(m, mStar || minStability, 6);
-        const startM = Math.max(1, centerM - 5);
-        const endM = startM + 11;
+        const minStability = Math.floor(lambdaTotal / mu) + 1;
+        const centerN = Math.max(N, NStar || minStability, 6);
+        const startN = Math.max(1, centerN - 5);
+        const endN = startN + 11;
 
         const bars = [];
-        for (let srv = startM; srv <= endM; srv++) {
-          const res = calcKingman({ m: srv, ta, ts, ca, cs });
+        for (let srv = startN; srv <= endN; srv++) {
+          const res = calcKingman({ N: srv, lambdaTotal, mu, cva, cvs });
           bars.push({ srv, ...res });
         }
 
-        const validWqs = bars.filter((b) => !b.unstable && Number.isFinite(b.Wq)).map((b) => b.Wq);
+        const validWqs = bars.filter((b) => !b.unstable && Number.isFinite(b.EWq)).map((b) => b.EWq);
         const yMax = Math.max(wqTarget * 2, ...validWqs.slice(0, 6), 1);
         const cappedYMax = Math.min(yMax, 60);
 
@@ -875,16 +884,16 @@
               const x = pad.left + idx * barSlotW + (barSlotW - barW) / 2;
               const barH = b.unstable
                 ? plotH
-                : Math.max(3, (Math.min(cappedYMax, b.Wq) / cappedYMax) * plotH);
+                : Math.max(3, (Math.min(cappedYMax, b.EWq) / cappedYMax) * plotH);
               const y = pad.top + plotH - barH;
 
-              const isOptimal = b.srv === mStar;
-              const isCurrent = b.srv === m;
+              const isOptimal = b.srv === NStar;
+              const isCurrent = b.srv === N;
 
               let fill = '#B3B6B9';
               if (b.unstable) fill = '#C32E37';
               else if (isOptimal) fill = '#003056';
-              else if (b.Wq <= wqTarget) fill = '#94B166';
+              else if (b.EWq <= wqTarget) fill = '#94B166';
 
               return (
                 <g key={b.srv}>
@@ -906,7 +915,7 @@
                       textAnchor="middle"
                       className="text-[9px] font-bold fill-[#C32E37]"
                     >
-                      u≥1
+                      ρ≥1
                     </text>
                   )}
                   <text
@@ -926,7 +935,7 @@
                       textAnchor="middle"
                       className="text-[9px] font-extrabold fill-[#003056]"
                     >
-                      m*
+                      N*
                     </text>
                   )}
                 </g>
@@ -961,7 +970,7 @@
               textAnchor="middle"
               className="text-[11px] font-bold fill-[#003056]"
             >
-              Number of Parallel Servers (m) — Bold outline = Current m
+              Number of Parallel Servers (N) — Bold outline = Current N
             </text>
             <text
               x={14}
@@ -970,7 +979,7 @@
               transform={`rotate(-90 14 ${pad.top + plotH / 2})`}
               className="text-[11px] font-bold fill-[#003056]"
             >
-              Wait Wq (min)
+              E[Wq] (min)
             </text>
           </svg>
         );
@@ -981,21 +990,21 @@
         const [activeTab, setActiveTab] = useState('case');
         const [activePresetId, setActivePresetId] = useState('mp-30');
 
-        const [m, setM] = useState(30);
-        const [ta, setTa] = useState(+(1 / 7.43).toFixed(4));
-        const [ts, setTs] = useState(4.0);
-        const [ca, setCa] = useState(1.0);
-        const [cs, setCs] = useState(1.0);
+        const [N, setN] = useState(30);
+        const [lambdaTotal, setLambdaTotal] = useState(7.43);
+        const [mu, setMu] = useState(0.25);
+        const [cva, setCva] = useState(1.0);
+        const [cvs, setCvs] = useState(1.0);
         const [wqTarget, setWqTarget] = useState(0.33);
         const [chartMode, setChartMode] = useState('hockey');
 
         const applyPreset = (preset) => {
           setActivePresetId(preset.id);
-          setM(preset.m);
-          setTa(preset.ta);
-          setTs(preset.ts);
-          setCa(preset.ca);
-          setCs(preset.cs);
+          setN(preset.N);
+          setLambdaTotal(preset.lambdaTotal);
+          setMu(preset.mu);
+          setCva(preset.cva);
+          setCvs(preset.cvs);
           setWqTarget(preset.wqTarget);
         };
 
@@ -1004,33 +1013,36 @@
           setter(val);
         };
 
-        const metrics = useMemo(() => calcKingman({ m, ta, ts, ca, cs }), [m, ta, ts, ca, cs]);
+        const metrics = useMemo(
+          () => calcKingman({ N, lambdaTotal, mu, cva, cvs }),
+          [N, lambdaTotal, mu, cva, cvs]
+        );
 
         const staffingStats = useMemo(() => {
-          const minStability = Math.floor(ts / ta) + 1;
-          let mStar = null;
+          const minStability = Math.floor(lambdaTotal / mu) + 1;
+          let NStar = null;
           for (let srv = minStability; srv <= 150; srv++) {
-            const res = calcKingman({ m: srv, ta, ts, ca, cs });
-            if (!res.unstable && res.Wq <= wqTarget) {
-              mStar = srv;
+            const res = calcKingman({ N: srv, lambdaTotal, mu, cva, cvs });
+            if (!res.unstable && res.EWq <= wqTarget) {
+              NStar = srv;
               break;
             }
           }
-          const mDet = minStability;
-          const penalty = mStar !== null ? Math.max(0, mStar - mDet) : null;
-          return { minStability, mStar, mDet, penalty };
-        }, [ta, ts, ca, cs, wqTarget]);
+          const NDet = minStability;
+          const penalty = NStar !== null ? Math.max(0, NStar - NDet) : null;
+          return { minStability, NStar, NDet, penalty };
+        }, [lambdaTotal, mu, cva, cvs, wqTarget]);
 
         const systemMood = useMemo(() => {
           if (metrics.unstable) {
             return {
-              label: 'Unstable: u ≥ 100%',
+              label: 'Unstable: ρ ≥ 100%',
               bg: 'bg-[#C32E37]',
               text: 'text-white',
               icon: 'alert',
             };
           }
-          if (metrics.u >= 0.9 || metrics.Wq > wqTarget * 3) {
+          if (metrics.rho >= 0.9 || metrics.EWq > wqTarget * 3) {
             return {
               label: 'Hockey-Stick Danger',
               bg: 'bg-[#C32E37]',
@@ -1038,7 +1050,7 @@
               icon: 'alert',
             };
           }
-          if (metrics.V > 1.25 && metrics.Wq > wqTarget) {
+          if (metrics.varFactor > 1.25 && metrics.EWq > wqTarget) {
             return {
               label: 'Variability Crunch',
               bg: 'bg-amber-500',
@@ -1046,7 +1058,7 @@
               icon: 'activity',
             };
           }
-          if (metrics.Wq <= wqTarget) {
+          if (metrics.EWq <= wqTarget) {
             return {
               label: 'Smooth Flow · SLA Met',
               bg: 'bg-[#94B166]',
@@ -1063,11 +1075,11 @@
         }, [metrics, wqTarget]);
 
         const mpCase30 = useMemo(
-          () => calcKingman({ m: 30, ta: 1 / 7.43, ts: 4.0, ca: 1.0, cs: 1.0 }),
+          () => calcKingman({ N: 30, lambdaTotal: 7.43, mu: 0.25, cva: 1.0, cvs: 1.0 }),
           []
         );
         const mpCase37 = useMemo(
-          () => calcKingman({ m: 37, ta: 1 / 7.43, ts: 4.0, ca: 1.0, cs: 1.0 }),
+          () => calcKingman({ N: 37, lambdaTotal: 7.43, mu: 0.25, cva: 1.0, cvs: 1.0 }),
           []
         );
         const prob20sAt37 = useMemo(() => calcServiceLevelProb(37, 7.43, 0.25, 20 / 60), []);
@@ -1079,14 +1091,14 @@
               <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <div>
                   <p className="text-[11px] font-bold tracking-[0.14em] uppercase text-[#B3B6B9]">
-                    UNIVERSITY OF MANNHEIM · AREA OPERATIONS MANAGEMENT
+                    UNIVERSITY OF MANNHEIM · CHAIR OF PRODUCTION MANAGEMENT · OPM 301
                   </p>
                   <div className="flex items-center gap-3 mt-0.5">
                     <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
                       Kingman’s Formula
                     </h1>
                     <span className="hidden md:inline-flex items-center px-2.5 py-0.5 rounded-[4px] text-xs font-bold bg-[#264F6F] text-[#94B166] border border-[#94B166]/40">
-                      G/G/m VUT Approximation
+                      Multi-server Queue: N Parallel Servers, Single Line
                     </span>
                   </div>
                 </div>
@@ -1102,7 +1114,7 @@
                     }`}
                   >
                     <Icon name="book" className="w-4 h-4" />
-                    <span>1. Case Study & Formulas</span>
+                    <span>1. Case Study & Formula</span>
                   </button>
                   <button
                     onClick={() => setActiveTab('dashboard')}
@@ -1145,32 +1157,31 @@
 
                     <p className="text-sm sm:text-base text-[#003056]/90 leading-relaxed mb-4">
                       The specialized travel agency <strong>Marco Pueblo Luxury Inc.</strong> is evaluating the number of
-                      telephone agents (<MathBlock tex="m" />) required in its customer service call center to maintain strict
-                      luxury service standards while controlling staffing costs. Customers arrive randomly at an average
-                      rate of <MathBlock tex="\lambda = 7.43\text{ customers/min}" /> (mean inter-arrival time{' '}
-                      <MathBlock tex="t_a = 1/\lambda \approx 0.135\text{ min}" />), and each agent serves customers at an
-                      average rate of <MathBlock tex="\mu = 0.25\text{ customers/min}" /> (mean service time{' '}
-                      <MathBlock tex="t_s = 1/\mu = 4.0\text{ min}" />). Both inter-arrival and service times exhibit
-                      exponential variability (<MathBlock tex="c_a^2 = 1.0,\; c_s^2 = 1.0" />).
+                      parallel servers (<MathBlock tex="N" />) serving a single waiting line in its customer service call center
+                      to maintain luxury service standards while controlling staffing costs. Customers arrive at a total rate
+                      of <MathBlock tex="\lambda^{\text{total}} = 7.43\text{ customers/min}" />, and each server serves customers
+                      at rate <MathBlock tex="\mu = 0.25\text{ customers/min}" /> (mean service time{' '}
+                      <MathBlock tex="1/\mu = 4.0\text{ min}" />). Both inter-arrival and service times exhibit exponential
+                      variability (<MathBlock tex="CV_a = cv_a = 1.0,\; CV_s = cv_s = 1.0" />).
                     </p>
 
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-[#F7F8FA] border border-[#B3B6B9] rounded-[4px] p-3.5">
                       <div>
-                        <span className="text-[11px] font-bold uppercase text-[#003056]/60">Arrival Rate</span>
+                        <span className="text-[11px] font-bold uppercase text-[#003056]/60">Total Arrival Rate</span>
                         <div className="text-base font-extrabold text-[#003056] mt-0.5">
-                          <MathBlock tex="\lambda = 7.43\text{ /min}" />
+                          <MathBlock tex="\lambda^{\text{total}} = 7.43\text{ /min}" />
                         </div>
                       </div>
                       <div>
-                        <span className="text-[11px] font-bold uppercase text-[#003056]/60">Service Rate</span>
+                        <span className="text-[11px] font-bold uppercase text-[#003056]/60">Service Rate / Server</span>
                         <div className="text-base font-extrabold text-[#003056] mt-0.5">
                           <MathBlock tex="\mu = 0.25\text{ /min}" />
                         </div>
                       </div>
                       <div>
-                        <span className="text-[11px] font-bold uppercase text-[#003056]/60">Variability</span>
+                        <span className="text-[11px] font-bold uppercase text-[#003056]/60">Coefficients of Variation</span>
                         <div className="text-base font-extrabold text-[#003056] mt-0.5">
-                          <MathBlock tex="c_a^2 = c_s^2 = 1.0" />
+                          <MathBlock tex="cv_a^2 = cv_s^2 = 1.0" />
                         </div>
                       </div>
                       <div>
@@ -1182,54 +1193,55 @@
                     </div>
                   </section>
 
-                  {/* Core Analytical Equations */}
+                  {/* Core Analytical Equations (Exact OPM 301 Slide Notation) */}
                   <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
                     <div className="bg-white border-[1.5px] border-[#003056] rounded-[4px] p-5 shadow-[3px_3px_0px_#003056]">
                       <span className="text-xs font-extrabold uppercase tracking-wider text-[#5F7A36]">
-                        1. Server Utilization
+                        1. Utilization (<MathBlock tex="\rho" />)
                       </span>
                       <div className="my-3 bg-[#E5EAEE] rounded-[4px] p-3 text-center">
                         <MathBlock
                           display
-                          tex="u = \frac{\lambda}{m \cdot \mu} = \frac{t_s}{m \cdot t_a} < 1"
+                          tex="\rho = \frac{\lambda^{\text{total}}}{N \cdot \mu} < 1"
                         />
                       </div>
                       <p className="text-xs sm:text-sm text-[#003056]/85 leading-relaxed">
-                        For system stability (<MathBlock tex="u < 100\%" />), at least{' '}
-                        <MathBlock tex="m_{\min} = \lceil 7.43 / 0.25 \rceil = 30" /> agents are needed so average capacity
-                        exceeds demand.
+                        For system stability (<MathBlock tex="\rho < 100\%" />), at least{' '}
+                        <MathBlock tex="N_{\min} = \lceil 7.43 / 0.25 \rceil = 30" /> parallel servers are required so total
+                        capacity <MathBlock tex="N \cdot \mu" /> exceeds <MathBlock tex="\lambda^{\text{total}}" />.
                       </p>
                     </div>
 
                     <div className="bg-white border-[1.5px] border-[#003056] rounded-[4px] p-5 shadow-[3px_3px_0px_#003056]">
                       <span className="text-xs font-extrabold uppercase tracking-wider text-[#5F7A36]">
-                        2. Kingman’s G/G/m Approximation
+                        2. Expected Waiting Time (Kingman Formula)
                       </span>
                       <div className="my-3 bg-[#E5EAEE] rounded-[4px] p-3 text-center">
                         <MathBlock
                           display
-                          tex="W_q \approx \underbrace{\left(\frac{c_a^2 + c_s^2}{2}\right)}_{V} \cdot \underbrace{\left(\frac{u^{\sqrt{2(m+1)}-1}}{1-u}\right)}_{U} \cdot \underbrace{\left(\frac{t_s}{m}\right)}_{T}"
+                          tex="E[W_q] \approx \frac{cv_a^2 + cv_s^2}{2} \cdot \frac{\rho^{\sqrt{2 \cdot (N+1)}-1}}{N(1-\rho)} \cdot \frac{1}{\mu}"
                         />
                       </div>
                       <p className="text-xs sm:text-sm text-[#003056]/85 leading-relaxed">
-                        Expected waiting time in queue decomposes into <strong>Variability (<MathBlock tex="V" />)</strong>,{' '}
-                        <strong>Utilization (<MathBlock tex="U" />)</strong>, and <strong>Service Time (<MathBlock tex="T" />)</strong>.
+                        Where <MathBlock tex="CV_a" /> (<MathBlock tex="cv_a" />) is the coefficient of variation of the
+                        inter-arrival times and <MathBlock tex="CV_s" /> (<MathBlock tex="cv_s" />) is the coefficient of
+                        variation of the service times.
                       </p>
                     </div>
 
                     <div className="bg-white border-[1.5px] border-[#003056] rounded-[4px] p-5 shadow-[3px_3px_0px_#003056]">
                       <span className="text-xs font-extrabold uppercase tracking-wider text-[#5F7A36]">
-                        3. Little’s Law & Work-in-Process
+                        3. Little’s Law & Queue Size
                       </span>
                       <div className="my-3 bg-[#E5EAEE] rounded-[4px] p-3 text-center">
                         <MathBlock
                           display
-                          tex="L_q = \lambda \cdot W_q, \qquad L = \lambda \cdot \left(W_q + \frac{1}{\mu}\right)"
+                          tex="E[L_q] = \lambda^{\text{total}} \cdot E[W_q], \quad E[L] = \lambda^{\text{total}} \cdot \left(E[W_q] + \frac{1}{\mu}\right)"
                         />
                       </div>
                       <p className="text-xs sm:text-sm text-[#003056]/85 leading-relaxed">
-                        Translates time delays into physical congestion: average callers waiting in queue (<MathBlock tex="L_q" />)
-                        and total callers in the system (<MathBlock tex="L" />).
+                        Links expected waiting time <MathBlock tex="E[W_q]" /> to expected customers in queue (<MathBlock tex="E[L_q]" />)
+                        and expected customers in the system (<MathBlock tex="E[L]" />).
                       </p>
                     </div>
                   </section>
@@ -1237,19 +1249,19 @@
                   {/* Side-by-Side Case Comparison */}
                   <section className="bg-white border-[1.5px] border-[#003056] rounded-[4px] p-5 sm:p-6 shadow-[3px_3px_0px_#003056]">
                     <h3 className="text-lg font-extrabold text-[#003056] mb-1">
-                      Analytical Comparison: Minimum Stability (<MathBlock tex="m = 30" />) vs. SLA Staffing (<MathBlock tex="m = 37" />)
+                      Analytical Comparison: Minimum Stability (<MathBlock tex="N = 30" />) vs. SLA Staffing (<MathBlock tex="N = 37" />)
                     </h3>
                     <p className="text-xs sm:text-sm text-[#003056]/75 mb-4">
-                      Adding 7 agents (+23.3% staffing) reduces utilization by 18.8 percentage points—cutting expected wait
-                      time by over 99% and achieving <MathBlock tex={`P(W_q \\le 20\\text{s}) \\approx ${(prob20sAt37 * 100).toFixed(1)}\\%`} />.
+                      Increasing <MathBlock tex="N" /> from 30 to 37 (+23.3% servers) lowers utilization <MathBlock tex="\rho" /> by 18.8 percentage points—cutting{' '}
+                      <MathBlock tex="E[W_q]" /> by over 99% and achieving <MathBlock tex={`P(W_q \\le 20\\text{s}) \\approx ${(prob20sAt37 * 100).toFixed(1)}\\%`} />.
                     </p>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                      {/* Case 1: m = 30 */}
+                      {/* Case 1: N = 30 */}
                       <div className="border-[1.5px] border-[#C32E37] bg-[#C32E37]/[0.03] rounded-[4px] p-4">
                         <div className="flex items-center justify-between mb-3">
                           <span className="text-sm font-extrabold text-[#003056]">
-                            Case A: Minimum Stability (<MathBlock tex="m = 30" />)
+                            Case A: Minimum Stability (<MathBlock tex="N = 30" />)
                           </span>
                           <span className="px-2 py-0.5 text-xs font-bold rounded-[3px] bg-[#C32E37] text-white">
                             Severe Congestion
@@ -1259,19 +1271,19 @@
                           <div className="bg-white border border-[#B3B6B9] rounded-[3px] p-2.5">
                             <MathBlock
                               display
-                              tex={`u = \\frac{7.43}{30 \\cdot 0.25} = ${(mpCase30.u * 100).toFixed(2)}\\%`}
+                              tex={`\\rho = \\frac{7.43}{30 \\cdot 0.25} = ${(mpCase30.rho * 100).toFixed(2)}\\%`}
                             />
                           </div>
                           <div className="bg-white border border-[#B3B6B9] rounded-[3px] p-2.5">
                             <MathBlock
                               display
-                              tex={`W_q \\approx 1.0 \\cdot \\frac{0.9907^{\\sqrt{62}-1}}{1 - 0.9907} \\cdot \\frac{4}{30} \\approx ${mpCase30.Wq.toFixed(2)}\\text{ min}`}
+                              tex={`E[W_q] \\approx \\frac{1^2 + 1^2}{2} \\cdot \\frac{0.9907^{\\sqrt{2 \\cdot (30+1)}-1}}{30(1 - 0.9907)} \\cdot \\frac{1}{0.25} \\approx ${mpCase30.EWq.toFixed(2)}\\text{ min}`}
                             />
                           </div>
                           <div className="bg-white border border-[#B3B6B9] rounded-[3px] p-2.5">
                             <MathBlock
                               display
-                              tex={`L = 7.43 \\cdot (${mpCase30.Wq.toFixed(2)} + 4.0) \\approx ${mpCase30.L.toFixed(2)}\\text{ customers}`}
+                              tex={`E[L] = 7.43 \\cdot (${mpCase30.EWq.toFixed(2)} + 4.0) \\approx ${mpCase30.EL.toFixed(2)}\\text{ customers}`}
                             />
                           </div>
                         </div>
@@ -1282,15 +1294,15 @@
                           }}
                           className="mt-3 w-full py-2 text-xs font-bold bg-white hover:bg-[#E5EAEE] text-[#003056] border border-[#003056] rounded-[4px] transition-colors cursor-pointer"
                         >
-                          Load m = 30 in Interactive Dashboard →
+                          Load N = 30 in Interactive Dashboard →
                         </button>
                       </div>
 
-                      {/* Case 2: m = 37 */}
+                      {/* Case 2: N = 37 */}
                       <div className="border-[1.5px] border-[#5F7A36] bg-[#94B166]/[0.08] rounded-[4px] p-4">
                         <div className="flex items-center justify-between mb-3">
                           <span className="text-sm font-extrabold text-[#003056]">
-                            Case B: SLA Staffing (<MathBlock tex="m = 37" />)
+                            Case B: SLA Staffing (<MathBlock tex="N = 37" />)
                           </span>
                           <span className="px-2 py-0.5 text-xs font-bold rounded-[3px] bg-[#94B166] text-[#003056]">
                             Meets 90% SLA
@@ -1300,19 +1312,19 @@
                           <div className="bg-white border border-[#B3B6B9] rounded-[3px] p-2.5">
                             <MathBlock
                               display
-                              tex={`u = \\frac{7.43}{37 \\cdot 0.25} = ${(mpCase37.u * 100).toFixed(2)}\\%`}
+                              tex={`\\rho = \\frac{7.43}{37 \\cdot 0.25} = ${(mpCase37.rho * 100).toFixed(2)}\\%`}
                             />
                           </div>
                           <div className="bg-white border border-[#B3B6B9] rounded-[3px] p-2.5">
                             <MathBlock
                               display
-                              tex={`W_q \\approx 1.0 \\cdot \\frac{0.8032^{\\sqrt{76}-1}}{1 - 0.8032} \\cdot \\frac{4}{37} \\approx ${mpCase37.Wq.toFixed(2)}\\text{ min}`}
+                              tex={`E[W_q] \\approx \\frac{1^2 + 1^2}{2} \\cdot \\frac{0.8032^{\\sqrt{2 \\cdot (37+1)}-1}}{37(1 - 0.8032)} \\cdot \\frac{1}{0.25} \\approx ${mpCase37.EWq.toFixed(2)}\\text{ min}`}
                             />
                           </div>
                           <div className="bg-white border border-[#B3B6B9] rounded-[3px] p-2.5">
                             <MathBlock
                               display
-                              tex={`L = 7.43 \\cdot (${mpCase37.Wq.toFixed(2)} + 4.0) \\approx ${mpCase37.L.toFixed(2)}\\text{ customers}`}
+                              tex={`E[L] = 7.43 \\cdot (${mpCase37.EWq.toFixed(2)} + 4.0) \\approx ${mpCase37.EL.toFixed(2)}\\text{ customers}`}
                             />
                           </div>
                         </div>
@@ -1323,7 +1335,7 @@
                           }}
                           className="mt-3 w-full py-2 text-xs font-bold bg-[#003056] hover:bg-[#264F6F] text-white rounded-[4px] transition-colors cursor-pointer"
                         >
-                          Load m = 37 in Interactive Dashboard →
+                          Load N = 37 in Interactive Dashboard →
                         </button>
                       </div>
                     </div>
@@ -1378,29 +1390,29 @@
                         })}
                       </div>
                       <p className="text-[11px] text-[#003056]/65 mt-2.5 leading-snug">
-                        Adjust the sliders below to explore staffing, utilization, and variability trade-offs independently.
+                        Adjust <MathBlock tex="N, \lambda^{\text{total}}, \mu, CV_a, CV_s" /> below to explore staffing, utilization, and variability trade-offs.
                       </p>
                     </div>
 
                     {/* Parameter Sliders */}
                     <div className="bg-white border-[1.5px] border-[#003056] rounded-[4px] p-4 shadow-[3px_3px_0px_#003056] space-y-4">
-                      {/* Servers m */}
+                      {/* Parallel Servers N */}
                       <div>
                         <div className="flex items-center justify-between mb-1.5">
                           <label className="text-xs font-extrabold uppercase tracking-wider text-[#003056]">
-                            Parallel Servers (<MathBlock tex="m" />)
+                            Parallel Servers (<MathBlock tex="N" />)
                           </label>
                           <div className="flex items-center gap-1.5">
                             <button
-                              onClick={() => handleManualChange(setM)(Math.max(1, m - 1))}
+                              onClick={() => handleManualChange(setN)(Math.max(1, N - 1))}
                               className="w-6 h-6 flex items-center justify-center rounded-[3px] border border-[#003056] bg-[#F7F8FA] hover:bg-[#E5EAEE] cursor-pointer"
                               aria-label="Decrease servers"
                             >
                               <Icon name="minus" className="w-3.5 h-3.5" />
                             </button>
-                            <span className="w-9 text-center text-sm font-extrabold tabular-nums">{m}</span>
+                            <span className="w-9 text-center text-sm font-extrabold tabular-nums">{N}</span>
                             <button
-                              onClick={() => handleManualChange(setM)(Math.min(45, m + 1))}
+                              onClick={() => handleManualChange(setN)(Math.min(45, N + 1))}
                               className="w-6 h-6 flex items-center justify-center rounded-[3px] border border-[#003056] bg-[#F7F8FA] hover:bg-[#E5EAEE] cursor-pointer"
                               aria-label="Increase servers"
                             >
@@ -1413,35 +1425,35 @@
                           min="1"
                           max="45"
                           step="1"
-                          value={m}
-                          onChange={(e) => handleManualChange(setM)(Number(e.target.value))}
+                          value={N}
+                          onChange={(e) => handleManualChange(setN)(Number(e.target.value))}
                           className="w-full"
                         />
                       </div>
 
                       <hr className="border-[#B3B6B9]/40" />
 
-                      {/* Inter-arrival time ta & Service time ts */}
+                      {/* Total Arrival Rate lambda^total & Service Rate mu */}
                       <div className="space-y-3">
                         <div>
                           <div className="flex items-center justify-between text-xs mb-1">
                             <span className="font-bold text-[#003056]">
-                              Inter-arrival Time (<MathBlock tex="t_a" />)
+                              Total Arrival Rate (<MathBlock tex="\lambda^{\text{total}}" />)
                             </span>
                             <span className="font-extrabold tabular-nums text-[#003056]">
-                              {ta.toFixed(3)} min{' '}
+                              {lambdaTotal.toFixed(2)}/min{' '}
                               <span className="text-[#5F7A36] font-bold">
-                                (λ = {(1 / ta).toFixed(2)}/m)
+                                (1/λᵗᵒᵗ = {(1 / lambdaTotal).toFixed(3)}m)
                               </span>
                             </span>
                           </div>
                           <input
                             type="range"
-                            min="0.05"
-                            max="2.0"
-                            step="0.005"
-                            value={ta}
-                            onChange={(e) => handleManualChange(setTa)(Number(e.target.value))}
+                            min="0.5"
+                            max="15.0"
+                            step="0.05"
+                            value={lambdaTotal}
+                            onChange={(e) => handleManualChange(setLambdaTotal)(Number(e.target.value))}
                             className="w-full"
                           />
                         </div>
@@ -1449,22 +1461,22 @@
                         <div>
                           <div className="flex items-center justify-between text-xs mb-1">
                             <span className="font-bold text-[#003056]">
-                              Service Time (<MathBlock tex="t_s" />)
+                              Service Rate / Server (<MathBlock tex="\mu" />)
                             </span>
                             <span className="font-extrabold tabular-nums text-[#003056]">
-                              {ts.toFixed(2)} min{' '}
+                              {mu.toFixed(2)}/min{' '}
                               <span className="text-[#5F7A36] font-bold">
-                                (μ = {(1 / ts).toFixed(2)}/m)
+                                (1/μ = {(1 / mu).toFixed(2)}m)
                               </span>
                             </span>
                           </div>
                           <input
                             type="range"
-                            min="0.25"
-                            max="10.0"
-                            step="0.05"
-                            value={ts}
-                            onChange={(e) => handleManualChange(setTs)(Number(e.target.value))}
+                            min="0.10"
+                            max="2.0"
+                            step="0.01"
+                            value={mu}
+                            onChange={(e) => handleManualChange(setMu)(Number(e.target.value))}
                             className="w-full"
                           />
                         </div>
@@ -1473,18 +1485,18 @@
                         <div className="bg-[#F7F8FA] border border-[#B3B6B9] rounded-[4px] p-2.5">
                           <div className="flex items-center justify-between text-xs font-bold mb-1">
                             <span>
-                              Utilization (<MathBlock tex="u = t_s / (m \cdot t_a)" />)
+                              Utilization (<MathBlock tex="\rho = \lambda^{\text{total}} / (N \cdot \mu)" />)
                             </span>
                             <span
                               className={`tabular-nums font-extrabold ${
                                 metrics.unstable
                                   ? 'text-[#C32E37]'
-                                  : metrics.u >= 0.85
+                                  : metrics.rho >= 0.85
                                   ? 'text-amber-700'
                                   : 'text-[#5F7A36]'
                               }`}
                             >
-                              {(metrics.u * 100).toFixed(1)}%
+                              {(metrics.rho * 100).toFixed(1)}%
                             </span>
                           </div>
                           <div className="w-full h-2 bg-[#E5EAEE] rounded-full overflow-hidden">
@@ -1492,11 +1504,11 @@
                               className={`h-full transition-all duration-200 ${
                                 metrics.unstable
                                   ? 'bg-[#C32E37]'
-                                  : metrics.u >= 0.85
+                                  : metrics.rho >= 0.85
                                   ? 'bg-amber-500'
                                   : 'bg-[#94B166]'
                               }`}
-                              style={{ width: `${Math.min(100, metrics.u * 100)}%` }}
+                              style={{ width: `${Math.min(100, metrics.rho * 100)}%` }}
                             />
                           </div>
                         </div>
@@ -1504,17 +1516,17 @@
 
                       <hr className="border-[#B3B6B9]/40" />
 
-                      {/* Variability ca & cs */}
+                      {/* Variability CV_a (cv_a) & CV_s (cv_s) */}
                       <div className="space-y-3">
                         <div>
                           <div className="flex items-center justify-between text-xs mb-1">
                             <span className="font-bold text-[#003056]">
-                              Arrival CV (<MathBlock tex="c_a" />)
+                              Inter-arrival CV (<MathBlock tex="CV_a = cv_a" />)
                             </span>
                             <span className="font-extrabold tabular-nums">
-                              {ca.toFixed(2)}{' '}
-                              <span className="text-[11px] font-normal text-[#003056]/65">
-                                {ca === 0 ? 'Deterministic' : ca === 1 ? 'Markovian' : ca > 1.3 ? 'High Var.' : ''}
+                              {cva.toFixed(2)}{' '}
+                              <span className="text-[11px] font-bold text-[#5F7A36]">
+                                (<MathBlock tex={`cv_a^2 = ${(cva * cva).toFixed(2)}`} />)
                               </span>
                             </span>
                           </div>
@@ -1523,8 +1535,8 @@
                             min="0"
                             max="2.0"
                             step="0.05"
-                            value={ca}
-                            onChange={(e) => handleManualChange(setCa)(Number(e.target.value))}
+                            value={cva}
+                            onChange={(e) => handleManualChange(setCva)(Number(e.target.value))}
                             className="w-full"
                           />
                         </div>
@@ -1532,12 +1544,12 @@
                         <div>
                           <div className="flex items-center justify-between text-xs mb-1">
                             <span className="font-bold text-[#003056]">
-                              Service CV (<MathBlock tex="c_s" />)
+                              Service CV (<MathBlock tex="CV_s = cv_s" />)
                             </span>
                             <span className="font-extrabold tabular-nums">
-                              {cs.toFixed(2)}{' '}
-                              <span className="text-[11px] font-normal text-[#003056]/65">
-                                {cs === 0 ? 'Deterministic' : cs === 1 ? 'Markovian' : cs > 1.3 ? 'High Var.' : ''}
+                              {cvs.toFixed(2)}{' '}
+                              <span className="text-[11px] font-bold text-[#5F7A36]">
+                                (<MathBlock tex={`cv_s^2 = ${(cvs * cvs).toFixed(2)}`} />)
                               </span>
                             </span>
                           </div>
@@ -1546,8 +1558,8 @@
                             min="0"
                             max="2.0"
                             step="0.05"
-                            value={cs}
-                            onChange={(e) => handleManualChange(setCs)(Number(e.target.value))}
+                            value={cvs}
+                            onChange={(e) => handleManualChange(setCvs)(Number(e.target.value))}
                             className="w-full"
                           />
                         </div>
@@ -1559,7 +1571,7 @@
                       <div>
                         <div className="flex items-center justify-between text-xs mb-1">
                           <span className="font-bold text-[#003056]">
-                            Target Max Wait (<MathBlock tex="W_{q,\text{target}}" />)
+                            Target Max Wait (<MathBlock tex="E[W_q]_{\text{target}}" />)
                           </span>
                           <span className="font-extrabold tabular-nums text-[#5F7A36]">
                             {wqTarget.toFixed(2)} min ({Math.round(wqTarget * 60)}s)
@@ -1581,13 +1593,13 @@
                   {/* RIGHT COLUMN: LIVE STAGE */}
                   <section className="lg:col-span-8 space-y-4">
                     <MiniQueueVisualizer
-                      m={m}
-                      ta={ta}
-                      ts={ts}
-                      ca={ca}
-                      cs={cs}
-                      u={metrics.u}
-                      theoreticalLq={metrics.Lq}
+                      N={N}
+                      lambdaTotal={lambdaTotal}
+                      mu={mu}
+                      cva={cva}
+                      cvs={cvs}
+                      rho={metrics.rho}
+                      theoreticalELq={metrics.ELq}
                       unstable={metrics.unstable}
                     />
 
@@ -1597,7 +1609,7 @@
                       <div className="bg-white border-[1.5px] border-[#003056] rounded-[4px] p-4 shadow-[3px_3px_0px_#003056]">
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-extrabold uppercase tracking-wider text-[#003056]/70">
-                            Queue Wait (<MathBlock tex="W_q" />)
+                            Expected Wait (<MathBlock tex="E[W_q]" />)
                           </span>
                           <Icon name="clock" className="w-4 h-4 text-[#003056]" />
                         </div>
@@ -1606,11 +1618,11 @@
                             metrics.unstable ? 'text-[#C32E37]' : 'text-[#003056]'
                           }`}
                         >
-                          {metrics.unstable ? '∞ min' : `${metrics.Wq.toFixed(2)} min`}
+                          {metrics.unstable ? '∞ min' : `${metrics.EWq.toFixed(2)} min`}
                         </div>
                         <div className="mt-2 flex items-center justify-between gap-2">
                           <span className="text-[11px] font-semibold text-[#003056]/70 tabular-nums">
-                            System <MathBlock tex="W" />: {metrics.unstable ? '∞' : `${metrics.W.toFixed(2)}m`}
+                            System <MathBlock tex="E[W]" />: {metrics.unstable ? '∞' : `${metrics.EW.toFixed(2)}m`}
                           </span>
                           <span
                             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[3px] text-[10px] font-extrabold ${systemMood.bg} ${systemMood.text}`}
@@ -1625,7 +1637,7 @@
                       <div className="bg-white border-[1.5px] border-[#003056] rounded-[4px] p-4 shadow-[3px_3px_0px_#003056]">
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-extrabold uppercase tracking-wider text-[#003056]/70">
-                            Queue Length (<MathBlock tex="L_q" />)
+                            Queue Length (<MathBlock tex="E[L_q]" />)
                           </span>
                           <Icon name="users" className="w-4 h-4 text-[#003056]" />
                         </div>
@@ -1634,11 +1646,11 @@
                             metrics.unstable ? 'text-[#C32E37]' : 'text-[#003056]'
                           }`}
                         >
-                          {metrics.unstable ? '∞ jobs' : `${metrics.Lq.toFixed(2)}`}
+                          {metrics.unstable ? '∞ jobs' : `${metrics.ELq.toFixed(2)}`}
                         </div>
                         <div className="text-[11px] font-semibold text-[#003056]/70 tabular-nums mt-2">
-                          In system (<MathBlock tex="L = \lambda W" />):{' '}
-                          <strong>{metrics.unstable ? '∞' : metrics.L.toFixed(2)}</strong>
+                          In system (<MathBlock tex="E[L] = \lambda^{\text{total}} E[W]" />):{' '}
+                          <strong>{metrics.unstable ? '∞' : metrics.EL.toFixed(2)}</strong>
                         </div>
                       </div>
 
@@ -1646,18 +1658,18 @@
                       <div className="bg-white border-[1.5px] border-[#003056] rounded-[4px] p-4 shadow-[3px_3px_0px_#003056]">
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-extrabold uppercase tracking-wider text-[#003056]/70">
-                            Min. Servers (<MathBlock tex="m^*" />)
+                            Min. Servers (<MathBlock tex="N^*" />)
                           </span>
                           <span className="text-[11px] font-bold text-[#5F7A36] tabular-nums">
                             SLA ≤ {wqTarget.toFixed(2)}m
                           </span>
                         </div>
                         <div className="text-2xl sm:text-3xl font-extrabold tabular-nums text-[#003056] mt-1.5">
-                          {staffingStats.mStar !== null ? `${staffingStats.mStar} servers` : '> 150'}
+                          {staffingStats.NStar !== null ? `${staffingStats.NStar} servers` : '> 150'}
                         </div>
                         <div className="text-[11px] font-semibold text-[#5F7A36] tabular-nums mt-2">
                           {staffingStats.penalty !== null
-                            ? `Variability penalty: +${staffingStats.penalty} vs. D/D/m (m=${staffingStats.mDet})`
+                            ? `Variability buffer: +${staffingStats.penalty} vs. N_min = ${staffingStats.NDet}`
                             : 'Increase SLA or reduce load'}
                         </div>
                       </div>
@@ -1669,13 +1681,13 @@
                         <div>
                           <h3 className="text-sm font-extrabold text-[#003056]">
                             {chartMode === 'hockey'
-                              ? 'Non-Linear Congestion: Wait Time (Wq) vs. Utilization (u)'
-                              : 'Capacity Sizing: Expected Wait (Wq) by Server Count (m)'}
+                              ? 'Non-Linear Congestion: E[Wq] vs. Utilization (ρ)'
+                              : 'Capacity Sizing: Expected Wait E[Wq] by Server Count (N)'}
                           </h3>
                           <p className="text-[11px] text-[#003056]/65">
                             {chartMode === 'hockey'
-                              ? 'Dashed gray curves show low variability (c = 0.25) vs. high variability (c = 1.5).'
-                              : 'Green bars meet your target SLA; dark blue highlights the minimum staffing threshold m*.'}
+                              ? 'Dashed gray curves show low variability (CVₐ = CVₛ = 0.25) vs. high variability (CVₐ = CVₛ = 1.5).'
+                              : 'Green bars meet your target SLA; dark blue highlights the minimum staffing threshold N*.'}
                           </p>
                         </div>
 
@@ -1689,7 +1701,7 @@
                             }`}
                           >
                             <Icon name="trending" className="w-3.5 h-3.5" />
-                            <span>Wait vs. Utilization</span>
+                            <span>E[Wq] vs. ρ</span>
                           </button>
                           <button
                             onClick={() => setChartMode('staffing')}
@@ -1700,69 +1712,69 @@
                             }`}
                           >
                             <Icon name="bar" className="w-3.5 h-3.5" />
-                            <span>Staffing & Min m*</span>
+                            <span>Staffing & Min N*</span>
                           </button>
                         </div>
                       </div>
 
                       {chartMode === 'hockey' ? (
                         <HockeyStickChart
-                          m={m}
-                          ts={ts}
-                          ca={ca}
-                          cs={cs}
-                          currentU={metrics.u}
-                          currentWq={metrics.Wq}
+                          N={N}
+                          mu={mu}
+                          cva={cva}
+                          cvs={cvs}
+                          currentRho={metrics.rho}
+                          currentEWq={metrics.EWq}
                           wqTarget={wqTarget}
                         />
                       ) : (
                         <StaffingBarChart
-                          m={m}
-                          ta={ta}
-                          ts={ts}
-                          ca={ca}
-                          cs={cs}
+                          N={N}
+                          lambdaTotal={lambdaTotal}
+                          mu={mu}
+                          cva={cva}
+                          cvs={cvs}
                           wqTarget={wqTarget}
-                          mStar={staffingStats.mStar}
+                          NStar={staffingStats.NStar}
                         />
                       )}
                     </div>
 
-                    {/* Live V · U · T Formula Strip */}
+                    {/* Live OPM 301 Kingman Formula Decomposition Strip */}
                     <div className="bg-[#E5EAEE] border-[1.5px] border-[#003056] rounded-[4px] p-4 shadow-[3px_3px_0px_#003056]">
                       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
                         <div>
                           <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#003056]/75">
-                            Live V · U · T Decomposition
+                            Live Kingman Formula Decomposition (OPM 301)
                           </span>
                           <div className="mt-1">
-                            <MathBlock tex="W_q \approx \left(\frac{c_a^2 + c_s^2}{2}\right) \times \left(\frac{u^{\sqrt{2(m+1)}-1}}{1-u}\right) \times \left(\frac{t_s}{m}\right)" />
+                            <MathBlock tex="E[W_q] \approx \frac{cv_a^2 + cv_s^2}{2} \cdot \frac{\rho^{\sqrt{2 \cdot (N+1)}-1}}{N(1-\rho)} \cdot \frac{1}{\mu}" />
                           </div>
                         </div>
 
                         <div className="grid grid-cols-3 gap-2 sm:gap-3 shrink-0">
                           <div className="bg-white border border-[#003056] rounded-[4px] px-3 py-2 text-center">
                             <div className="text-[10px] font-bold uppercase text-[#003056]/65">
-                              Variability (<MathBlock tex="V" />)
+                              <MathBlock tex="\frac{cv_a^2 + cv_s^2}{2}" />
                             </div>
-                            <div className="text-sm sm:text-base font-extrabold tabular-nums text-[#003056]">
-                              {metrics.V.toFixed(2)}
-                            </div>
-                          </div>
-                          <div className="bg-white border border-[#003056] rounded-[4px] px-3 py-2 text-center">
-                            <div className="text-[10px] font-bold uppercase text-[#003056]/65">
-                              Utilization (<MathBlock tex="U" />)
-                            </div>
-                            <div className="text-sm sm:text-base font-extrabold tabular-nums text-[#003056]">
-                              {metrics.unstable ? '∞' : metrics.U.toFixed(2)}
+                            <div className="text-sm sm:text-base font-extrabold tabular-nums text-[#003056] mt-0.5">
+                              {metrics.varFactor.toFixed(2)}
                             </div>
                           </div>
                           <div className="bg-white border border-[#003056] rounded-[4px] px-3 py-2 text-center">
                             <div className="text-[10px] font-bold uppercase text-[#003056]/65">
-                              Service (<MathBlock tex="T = t_s/m" />)
+                              <MathBlock tex="\frac{\rho^{\sqrt{2 \cdot (N+1)}-1}}{N(1-\rho)}" />
                             </div>
-                            <div className="text-sm sm:text-base font-extrabold tabular-nums text-[#003056]">
-                              {metrics.T.toFixed(3)}m
+                            <div className="text-sm sm:text-base font-extrabold tabular-nums text-[#003056] mt-0.5">
+                              {metrics.unstable ? '∞' : metrics.utilFactor.toFixed(4)}
+                            </div>
+                          </div>
+                          <div className="bg-white border border-[#003056] rounded-[4px] px-3 py-2 text-center">
+                            <div className="text-[10px] font-bold uppercase text-[#003056]/65">
+                              <MathBlock tex="1 / \mu" />
+                            </div>
+                            <div className="text-sm sm:text-base font-extrabold tabular-nums text-[#003056] mt-0.5">
+                              {metrics.serviceTimeMean.toFixed(2)}m
                             </div>
                           </div>
                         </div>
