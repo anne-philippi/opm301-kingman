@@ -272,16 +272,18 @@
       }
 
       // --- OPM 301 Kingman Formula (Multi-server Queue: N Parallel Servers, Single Line) ---
-      // E[Wq] ≈ ((cv_a^2 + cv_s^2) / 2) * (rho^(sqrt(2*(N+1)) - 1) / (N * (1 - rho))) * (1 / mu)
-      // with rho = lambda^total / (N * mu)
+      // Internal base unit: minutes (/min for rates, min for waiting times)
       function calcKingman({ N, lambdaTotal, mu, cva, cvs }) {
-        const rho = lambdaTotal / (N * mu);
+        const capacityRate = N * mu;
+        const rho = lambdaTotal / capacityRate;
         const varFactor = (cva * cva + cvs * cvs) / 2;
         const serviceTimeMean = 1 / mu;
 
         if (rho >= 1) {
           return {
             rho,
+            capacityRate,
+            throughputRate: capacityRate,
             unstable: true,
             varFactor,
             utilFactor: Infinity,
@@ -302,6 +304,8 @@
 
         return {
           rho,
+          capacityRate,
+          throughputRate: lambdaTotal,
           unstable: false,
           varFactor,
           utilFactor,
@@ -313,7 +317,6 @@
         };
       }
 
-      // Erlang-C & Exponential Waiting Time Tail P(Wq <= Y)
       function calcServiceLevelProb(N, lambdaTotal, mu, yMinutes) {
         const rho = lambdaTotal / (N * mu);
         if (rho >= 1) return 0;
@@ -332,12 +335,12 @@
         return Math.max(0, Math.min(1, prob));
       }
 
-      // Marco Pueblo Presets Only
+      // Marco Pueblo Presets (rates stored in /min)
       const PRESETS = [
         {
           id: 'mp-30',
           name: 'Marco Pueblo (N = 30)',
-          subtitle: 'ρ = 99.1% · Extreme Wait',
+          subtitle: 'ρ = 99.1% · λᵗᵒᵗ = 7.43/m',
           N: 30,
           lambdaTotal: 7.43,
           mu: 0.25,
@@ -348,7 +351,7 @@
         {
           id: 'mp-37',
           name: 'Marco Pueblo SLA (N = 37)',
-          subtitle: 'ρ = 80.3% · Meets SLA',
+          subtitle: 'ρ = 80.3% · λᵗᵒᵗ = 7.43/m',
           N: 37,
           lambdaTotal: 7.43,
           mu: 0.25,
@@ -359,7 +362,7 @@
       ];
 
       // --- Discrete-Event Multi-Server Queue Simulation (N Parallel Servers, Single Line) ---
-      function MiniQueueVisualizer({ N, lambdaTotal, mu, cva, cvs, rho, theoreticalELq, unstable }) {
+      function MiniQueueVisualizer({ N, lambdaTotal, mu, cva, cvs, rho, theoreticalELq, unstable, rateUnit }) {
         const [isRunning, setIsRunning] = useState(true);
         const [simSpeed, setSimSpeed] = useState(5);
         const [simState, setSimState] = useState(() => ({
@@ -368,6 +371,9 @@
           busyCount: 0,
           serverStates: Array(N).fill(false),
         }));
+
+        const rateFactor = rateUnit === 'h' ? 60 : 1;
+        const unitLabel = rateUnit === 'h' ? '/h' : '/min';
 
         const engineRef = useRef({
           simTime: 0,
@@ -561,7 +567,7 @@
                   <Icon name="arrow" className="w-3.5 h-3.5 text-[#003056]" />
                 </div>
                 <span className="text-[10px] font-bold text-[#5F7A36] tabular-nums mt-0.5">
-                  <MathBlock tex={`\\lambda^{\\text{total}} = ${lambdaTotal.toFixed(2)}`} />
+                  λᵗᵒᵗ = {(lambdaTotal * rateFactor).toFixed(2)}{unitLabel}
                 </span>
               </div>
 
@@ -613,14 +619,14 @@
               {/* N Parallel Servers */}
               <div className="flex flex-col items-end shrink-0">
                 <span className="text-[9px] font-bold uppercase tracking-wider text-[#003056]/55 mb-0.5">
-                  Servers 1 … {N} (each μ = {mu.toFixed(2)})
+                  Servers 1 … {N} (μ = {(mu * rateFactor).toFixed(2)}{unitLabel} each)
                 </span>
                 <div className="flex items-center gap-1">
                   {N <= 12 ? (
                     simState.serverStates.slice(0, 12).map((isBusy, i) => (
                       <div
                         key={i}
-                        title={`Server ${i + 1} (μ = ${mu.toFixed(2)}): ${isBusy ? 'Busy' : 'Idle'}`}
+                        title={`Server ${i + 1} (μ = ${(mu * rateFactor).toFixed(2)}${unitLabel}): ${isBusy ? 'Busy' : 'Idle'}`}
                         className={`w-5 h-7 rounded-[3px] border text-[10px] font-bold flex items-center justify-center transition-colors duration-150 ${
                           isBusy
                             ? unstable
@@ -651,7 +657,7 @@
                   )}
                 </div>
                 <span className="text-[10px] font-semibold text-[#003056]/70 tabular-nums mt-1">
-                  {simState.busyCount}/{N} busy (ρ = {(Math.min(1, rho) * 100).toFixed(1)}%)
+                  {simState.busyCount}/{N} busy · Cap: {(N * mu * rateFactor).toFixed(2)}{unitLabel}
                 </span>
               </div>
             </div>
@@ -989,14 +995,19 @@
       function App() {
         const [activeTab, setActiveTab] = useState('case');
         const [activePresetId, setActivePresetId] = useState('mp-30');
+        const [rateUnit, setRateUnit] = useState('min'); // 'min' | 'h'
 
         const [N, setN] = useState(30);
-        const [lambdaTotal, setLambdaTotal] = useState(7.43);
-        const [mu, setMu] = useState(0.25);
+        const [lambdaTotal, setLambdaTotal] = useState(7.43); // stored in /min
+        const [mu, setMu] = useState(0.25); // stored in /min
         const [cva, setCva] = useState(1.0);
         const [cvs, setCvs] = useState(1.0);
         const [wqTarget, setWqTarget] = useState(0.33);
         const [chartMode, setChartMode] = useState('utilization');
+
+        const rateFactor = rateUnit === 'h' ? 60 : 1;
+        const unitLabel = rateUnit === 'h' ? '/h' : '/min';
+        const fmtRate = (valPerMin, digits = 2) => `${(valPerMin * rateFactor).toFixed(digits)}${unitLabel}`;
 
         const applyPreset = (preset) => {
           setActivePresetId(preset.id);
@@ -1143,43 +1154,43 @@
                           Stochastic Capacity Planning · Call Center Staffing
                         </span>
                         <h2 className="text-xl sm:text-2xl font-extrabold text-[#003056] mt-0.5">
-                          Marco Pueblo Luxury Inc. — Service Level & Capacity Trade-Off
+                          Marco Pueblo Luxury Inc. — Rate-Based Capacity & Service Trade-Off
                         </h2>
                       </div>
                       <button
                         onClick={() => setActiveTab('dashboard')}
                         className="inline-flex items-center gap-2 px-4 py-2 bg-[#003056] hover:bg-[#264F6F] text-white text-xs sm:text-sm font-bold rounded-[4px] transition-colors cursor-pointer"
                       >
-                        <span>Explore Parameters in Dashboard</span>
+                        <span>Explore Rates in Dashboard</span>
                         <Icon name="arrow" className="w-4 h-4 text-[#94B166]" />
                       </button>
                     </div>
 
                     <p className="text-sm sm:text-base text-[#003056]/90 leading-relaxed mb-4">
-                      The specialized travel agency <strong>Marco Pueblo Luxury Inc.</strong> is evaluating the number of
-                      parallel servers (<MathBlock tex="N" />) serving a single waiting line in its customer service call center
-                      to maintain luxury service standards while controlling staffing costs. Customers arrive at a total rate
-                      of <MathBlock tex="\lambda^{\text{total}} = 7.43\text{ customers/min}" />, and each server serves customers
-                      at rate <MathBlock tex="\mu = 0.25\text{ customers/min}" /> (mean service time{' '}
-                      <MathBlock tex="1/\mu = 4.0\text{ min}" />). Both inter-arrival and service times exhibit exponential
-                      variability (<MathBlock tex="CV_a = cv_a = 1.0,\; CV_s = cv_s = 1.0" />).
+                      The specialized travel agency <strong>Marco Pueblo Luxury Inc.</strong> evaluates how many parallel
+                      servers (<MathBlock tex="N" />) serving a single line are needed to meet service targets. Customers
+                      arrive at total rate <MathBlock tex="\lambda^{\text{total}} = 7.43\text{ /min}" /> (
+                      <MathBlock tex="445.80\text{ /h}" />), and each server operates at service rate{' '}
+                      <MathBlock tex="\mu = 0.25\text{ /min}" /> (<MathBlock tex="15.00\text{ /h}" />), giving total
+                      capacity rate <MathBlock tex="N \cdot \mu" />. Variability is captured by{' '}
+                      <MathBlock tex="CV_a = cv_a = 1.0" /> and <MathBlock tex="CV_s = cv_s = 1.0" />.
                     </p>
 
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-[#F7F8FA] border border-[#B3B6B9] rounded-[4px] p-3.5">
                       <div>
-                        <span className="text-[11px] font-bold uppercase text-[#003056]/60">Total Arrival Rate</span>
+                        <span className="text-[11px] font-bold uppercase text-[#003056]/60">Arrival Rate</span>
                         <div className="text-base font-extrabold text-[#003056] mt-0.5">
                           <MathBlock tex="\lambda^{\text{total}} = 7.43\text{ /min}" />
                         </div>
                       </div>
                       <div>
-                        <span className="text-[11px] font-bold uppercase text-[#003056]/60">Service Rate / Server</span>
+                        <span className="text-[11px] font-bold uppercase text-[#003056]/60">Server Rate</span>
                         <div className="text-base font-extrabold text-[#003056] mt-0.5">
                           <MathBlock tex="\mu = 0.25\text{ /min}" />
                         </div>
                       </div>
                       <div>
-                        <span className="text-[11px] font-bold uppercase text-[#003056]/60">Coefficients of Variation</span>
+                        <span className="text-[11px] font-bold uppercase text-[#003056]/60">Variability</span>
                         <div className="text-base font-extrabold text-[#003056] mt-0.5">
                           <MathBlock tex="cv_a^2 = cv_s^2 = 1.0" />
                         </div>
@@ -1197,7 +1208,7 @@
                   <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
                     <div className="bg-white border-[1.5px] border-[#003056] rounded-[4px] p-5 shadow-[3px_3px_0px_#003056]">
                       <span className="text-xs font-extrabold uppercase tracking-wider text-[#5F7A36]">
-                        1. Utilization (<MathBlock tex="\rho" />)
+                        1. Rate Ratio & Utilization (<MathBlock tex="\rho" />)
                       </span>
                       <div className="my-3 bg-[#E5EAEE] rounded-[4px] p-3 text-center">
                         <MathBlock
@@ -1206,9 +1217,9 @@
                         />
                       </div>
                       <p className="text-xs sm:text-sm text-[#003056]/85 leading-relaxed">
-                        For system stability (<MathBlock tex="\rho < 100\%" />), at least{' '}
-                        <MathBlock tex="N_{\min} = \lceil 7.43 / 0.25 \rceil = 30" /> parallel servers are required so total
-                        capacity <MathBlock tex="N \cdot \mu" /> exceeds <MathBlock tex="\lambda^{\text{total}}" />.
+                        Total service rate <MathBlock tex="N \cdot \mu" /> must exceed arrival rate{' '}
+                        <MathBlock tex="\lambda^{\text{total}}" />, requiring at least{' '}
+                        <MathBlock tex="N_{\min} = \lceil \lambda^{\text{total}} / \mu \rceil = 30" /> parallel servers.
                       </p>
                     </div>
 
@@ -1223,15 +1234,15 @@
                         />
                       </div>
                       <p className="text-xs sm:text-sm text-[#003056]/85 leading-relaxed">
-                        Where <MathBlock tex="CV_a" /> (<MathBlock tex="cv_a" />) is the coefficient of variation of the
-                        inter-arrival times and <MathBlock tex="CV_s" /> (<MathBlock tex="cv_s" />) is the coefficient of
-                        variation of the service times.
+                        Combines inter-arrival variability (<MathBlock tex="CV_a = cv_a" />), service variability (
+                        <MathBlock tex="CV_s = cv_s" />), utilization (<MathBlock tex="\rho" />), and service rate{' '}
+                        <MathBlock tex="\mu" />.
                       </p>
                     </div>
 
                     <div className="bg-white border-[1.5px] border-[#003056] rounded-[4px] p-5 shadow-[3px_3px_0px_#003056]">
                       <span className="text-xs font-extrabold uppercase tracking-wider text-[#5F7A36]">
-                        3. Little’s Law & Queue Size
+                        3. Little’s Law (Rate × Time)
                       </span>
                       <div className="my-3 bg-[#E5EAEE] rounded-[4px] p-3 text-center">
                         <MathBlock
@@ -1240,8 +1251,8 @@
                         />
                       </div>
                       <p className="text-xs sm:text-sm text-[#003056]/85 leading-relaxed">
-                        Links expected waiting time <MathBlock tex="E[W_q]" /> to expected customers in queue (<MathBlock tex="E[L_q]" />)
-                        and expected customers in the system (<MathBlock tex="E[L]" />).
+                        Scales waiting times by arrival rate <MathBlock tex="\lambda^{\text{total}}" /> to find expected
+                        queue size <MathBlock tex="E[L_q]" /> and system occupancy <MathBlock tex="E[L]" />.
                       </p>
                     </div>
                   </section>
@@ -1249,11 +1260,13 @@
                   {/* Side-by-Side Case Comparison */}
                   <section className="bg-white border-[1.5px] border-[#003056] rounded-[4px] p-5 sm:p-6 shadow-[3px_3px_0px_#003056]">
                     <h3 className="text-lg font-extrabold text-[#003056] mb-1">
-                      Analytical Comparison: Minimum Stability (<MathBlock tex="N = 30" />) vs. SLA Staffing (<MathBlock tex="N = 37" />)
+                      Rate Comparison: <MathBlock tex="N = 30" /> (<MathBlock tex="N \cdot \mu = 7.50\text{ /min}" />) vs.{' '}
+                      <MathBlock tex="N = 37" /> (<MathBlock tex="N \cdot \mu = 9.25\text{ /min}" />)
                     </h3>
                     <p className="text-xs sm:text-sm text-[#003056]/75 mb-4">
-                      Increasing <MathBlock tex="N" /> from 30 to 37 (+23.3% servers) lowers utilization <MathBlock tex="\rho" /> by 18.8 percentage points—cutting{' '}
-                      <MathBlock tex="E[W_q]" /> by over 99% and achieving <MathBlock tex={`P(W_q \\le 20\\text{s}) \\approx ${(prob20sAt37 * 100).toFixed(1)}\\%`} />.
+                      Against <MathBlock tex="\lambda^{\text{total}} = 7.43\text{ /min}" />, adding 7 servers raises
+                      capacity rate by <MathBlock tex="+1.75\text{ /min}" />, drops <MathBlock tex="\rho" /> from 99.1% to
+                      80.3%, and reaches <MathBlock tex={`P(W_q \\le 20\\text{s}) \\approx ${(prob20sAt37 * 100).toFixed(1)}\\%`} />.
                     </p>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -1261,10 +1274,10 @@
                       <div className="border-[1.5px] border-[#C32E37] bg-[#C32E37]/[0.03] rounded-[4px] p-4">
                         <div className="flex items-center justify-between mb-3">
                           <span className="text-sm font-extrabold text-[#003056]">
-                            Case A: Minimum Stability (<MathBlock tex="N = 30" />)
+                            Case A: <MathBlock tex="N = 30" /> (Capacity <MathBlock tex="7.50\text{ /min}" />)
                           </span>
                           <span className="px-2 py-0.5 text-xs font-bold rounded-[3px] bg-[#C32E37] text-white">
-                            Severe Congestion
+                            ρ = 99.1%
                           </span>
                         </div>
                         <div className="space-y-2 text-xs sm:text-sm">
@@ -1302,10 +1315,10 @@
                       <div className="border-[1.5px] border-[#5F7A36] bg-[#94B166]/[0.08] rounded-[4px] p-4">
                         <div className="flex items-center justify-between mb-3">
                           <span className="text-sm font-extrabold text-[#003056]">
-                            Case B: SLA Staffing (<MathBlock tex="N = 37" />)
+                            Case B: <MathBlock tex="N = 37" /> (Capacity <MathBlock tex="9.25\text{ /min}" />)
                           </span>
                           <span className="px-2 py-0.5 text-xs font-bold rounded-[3px] bg-[#94B166] text-[#003056]">
-                            Meets 90% SLA
+                            ρ = 80.3% · SLA Met
                           </span>
                         </div>
                         <div className="space-y-2 text-xs sm:text-sm">
@@ -1344,24 +1357,50 @@
               ) : (
                 /* ================= TAB 2: INTERACTIVE TRADE-OFF DASHBOARD ================= */
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                  {/* LEFT COLUMN: TACTILE PARAMETER CONTROLS */}
+                  {/* LEFT COLUMN: RATE-FIRST PARAMETER CONTROLS */}
                   <aside className="lg:col-span-4 space-y-4">
-                    {/* Marco Pueblo Presets Only */}
+                    {/* Scenario Presets + Rate Unit Toggle */}
                     <div className="bg-white border-[1.5px] border-[#003056] rounded-[4px] p-4 shadow-[3px_3px_0px_#003056]">
-                      <div className="flex items-center justify-between mb-2">
+                      <div className="flex items-center justify-between gap-2 mb-2">
                         <div className="flex items-center gap-1.5">
                           <Icon name="sparkles" className="w-4 h-4 text-[#5F7A36]" />
                           <span className="text-xs font-extrabold uppercase tracking-wider text-[#003056]">
-                            Scenario Presets
+                            Rate Parameters
                           </span>
                         </div>
-                        <button
-                          onClick={() => applyPreset(PRESETS[0])}
-                          className="inline-flex items-center gap-1 text-xs font-bold text-[#5F7A36] hover:underline cursor-pointer"
-                        >
-                          <Icon name="reset" className="w-3 h-3" />
-                          <span>Reset</span>
-                        </button>
+
+                        <div className="flex items-center gap-2">
+                          <div className="inline-flex bg-[#F7F8FA] p-0.5 rounded-[4px] border border-[#B3B6B9]">
+                            <button
+                              onClick={() => setRateUnit('min')}
+                              className={`px-2 py-0.5 rounded-[3px] text-[10px] font-extrabold cursor-pointer ${
+                                rateUnit === 'min'
+                                  ? 'bg-[#003056] text-white'
+                                  : 'text-[#003056]/70 hover:text-[#003056]'
+                              }`}
+                            >
+                              /min
+                            </button>
+                            <button
+                              onClick={() => setRateUnit('h')}
+                              className={`px-2 py-0.5 rounded-[3px] text-[10px] font-extrabold cursor-pointer ${
+                                rateUnit === 'h'
+                                  ? 'bg-[#003056] text-white'
+                                  : 'text-[#003056]/70 hover:text-[#003056]'
+                              }`}
+                            >
+                              /h
+                            </button>
+                          </div>
+
+                          <button
+                            onClick={() => applyPreset(PRESETS[0])}
+                            className="inline-flex items-center gap-1 text-xs font-bold text-[#5F7A36] hover:underline cursor-pointer"
+                          >
+                            <Icon name="reset" className="w-3 h-3" />
+                            <span>Reset</span>
+                          </button>
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-2 gap-2">
@@ -1390,11 +1429,12 @@
                         })}
                       </div>
                       <p className="text-[11px] text-[#003056]/65 mt-2.5 leading-snug">
-                        Adjust <MathBlock tex="N, \lambda^{\text{total}}, \mu, CV_a, CV_s" /> below to explore staffing, utilization, and variability trade-offs.
+                        Rates use <MathBlock tex="\lambda^{\text{total}}" /> and <MathBlock tex="\mu" /> directly; implied
+                        total capacity is <MathBlock tex="N \cdot \mu" />.
                       </p>
                     </div>
 
-                    {/* Parameter Sliders */}
+                    {/* Rate & Variability Sliders */}
                     <div className="bg-white border-[1.5px] border-[#003056] rounded-[4px] p-4 shadow-[3px_3px_0px_#003056] space-y-4">
                       {/* Parallel Servers N */}
                       <div>
@@ -1433,18 +1473,15 @@
 
                       <hr className="border-[#B3B6B9]/40" />
 
-                      {/* Total Arrival Rate lambda^total & Service Rate mu */}
+                      {/* Arrival Rate lambda^total & Server Rate mu */}
                       <div className="space-y-3">
                         <div>
                           <div className="flex items-center justify-between text-xs mb-1">
                             <span className="font-bold text-[#003056]">
-                              Total Arrival Rate (<MathBlock tex="\lambda^{\text{total}}" />)
+                              Arrival Rate (<MathBlock tex="\lambda^{\text{total}}" />)
                             </span>
                             <span className="font-extrabold tabular-nums text-[#003056]">
-                              {lambdaTotal.toFixed(2)}/min{' '}
-                              <span className="text-[#5F7A36] font-bold">
-                                (1/λᵗᵒᵗ = {(1 / lambdaTotal).toFixed(3)}m)
-                              </span>
+                              {fmtRate(lambdaTotal)}
                             </span>
                           </div>
                           <input
@@ -1464,10 +1501,7 @@
                               Service Rate / Server (<MathBlock tex="\mu" />)
                             </span>
                             <span className="font-extrabold tabular-nums text-[#003056]">
-                              {mu.toFixed(2)}/min{' '}
-                              <span className="text-[#5F7A36] font-bold">
-                                (1/μ = {(1 / mu).toFixed(2)}m)
-                              </span>
+                              {fmtRate(mu)}
                             </span>
                           </div>
                           <input
@@ -1481,11 +1515,12 @@
                           />
                         </div>
 
-                        {/* Implied Utilization Bar */}
+                        {/* Implied Rate Balance & Utilization Bar */}
                         <div className="bg-[#F7F8FA] border border-[#B3B6B9] rounded-[4px] p-2.5">
                           <div className="flex items-center justify-between text-xs font-bold mb-1">
                             <span>
-                              Utilization (<MathBlock tex="\rho = \lambda^{\text{total}} / (N \cdot \mu)" />)
+                              Capacity <MathBlock tex="N \cdot \mu = " />
+                              <strong className="tabular-nums">{fmtRate(metrics.capacityRate)}</strong>
                             </span>
                             <span
                               className={`tabular-nums font-extrabold ${
@@ -1496,7 +1531,7 @@
                                   : 'text-[#5F7A36]'
                               }`}
                             >
-                              {(metrics.rho * 100).toFixed(1)}%
+                              ρ = {(metrics.rho * 100).toFixed(1)}%
                             </span>
                           </div>
                           <div className="w-full h-2 bg-[#E5EAEE] rounded-full overflow-hidden">
@@ -1521,7 +1556,7 @@
                         <div>
                           <div className="flex items-center justify-between text-xs mb-1">
                             <span className="font-bold text-[#003056]">
-                              Inter-arrival CV (<MathBlock tex="CV_a = cv_a" />)
+                              Arrival Variability (<MathBlock tex="CV_a = cv_a" />)
                             </span>
                             <span className="font-extrabold tabular-nums">
                               {cva.toFixed(2)}{' '}
@@ -1544,7 +1579,7 @@
                         <div>
                           <div className="flex items-center justify-between text-xs mb-1">
                             <span className="font-bold text-[#003056]">
-                              Service CV (<MathBlock tex="CV_s = cv_s" />)
+                              Service Variability (<MathBlock tex="CV_s = cv_s" />)
                             </span>
                             <span className="font-extrabold tabular-nums">
                               {cvs.toFixed(2)}{' '}
@@ -1601,6 +1636,7 @@
                       rho={metrics.rho}
                       theoreticalELq={metrics.ELq}
                       unstable={metrics.unstable}
+                      rateUnit={rateUnit}
                     />
 
                     {/* 3 Big KPI Cards */}
@@ -1622,7 +1658,7 @@
                         </div>
                         <div className="mt-2 flex items-center justify-between gap-2">
                           <span className="text-[11px] font-semibold text-[#003056]/70 tabular-nums">
-                            System <MathBlock tex="E[W]" />: {metrics.unstable ? '∞' : `${metrics.EW.toFixed(2)}m`}
+                            Rate <MathBlock tex="\lambda^{\text{total}}" />: {fmtRate(lambdaTotal)}
                           </span>
                           <span
                             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[3px] text-[10px] font-extrabold ${systemMood.bg} ${systemMood.text}`}
@@ -1637,7 +1673,7 @@
                       <div className="bg-white border-[1.5px] border-[#003056] rounded-[4px] p-4 shadow-[3px_3px_0px_#003056]">
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-extrabold uppercase tracking-wider text-[#003056]/70">
-                            Queue Length (<MathBlock tex="E[L_q]" />)
+                            Queue Size (<MathBlock tex="E[L_q]" />)
                           </span>
                           <Icon name="users" className="w-4 h-4 text-[#003056]" />
                         </div>
@@ -1646,11 +1682,10 @@
                             metrics.unstable ? 'text-[#C32E37]' : 'text-[#003056]'
                           }`}
                         >
-                          {metrics.unstable ? '∞ jobs' : `${metrics.ELq.toFixed(2)}`}
+                          {metrics.unstable ? '∞' : `${metrics.ELq.toFixed(2)}`}
                         </div>
                         <div className="text-[11px] font-semibold text-[#003056]/70 tabular-nums mt-2">
-                          In system (<MathBlock tex="E[L] = \lambda^{\text{total}} E[W]" />):{' '}
-                          <strong>{metrics.unstable ? '∞' : metrics.EL.toFixed(2)}</strong>
+                          Throughput rate: <strong>{fmtRate(metrics.throughputRate)}</strong>
                         </div>
                       </div>
 
@@ -1668,9 +1703,9 @@
                           {staffingStats.NStar !== null ? `${staffingStats.NStar} servers` : '> 150'}
                         </div>
                         <div className="text-[11px] font-semibold text-[#5F7A36] tabular-nums mt-2">
-                          {staffingStats.penalty !== null
-                            ? `Variability buffer: +${staffingStats.penalty} vs. N_min = ${staffingStats.NDet}`
-                            : 'Increase SLA or reduce load'}
+                          {staffingStats.NStar !== null
+                            ? `Min capacity: ${fmtRate(staffingStats.NStar * mu)}`
+                            : 'Increase SLA or reduce arrival rate'}
                         </div>
                       </div>
                     </div>
