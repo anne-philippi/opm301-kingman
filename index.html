@@ -84,7 +84,7 @@
     <div id="root"></div>
 
     <script type="text/babel">
-      const { useState, useMemo, useEffect, useRef } = React;
+      const { useState, useMemo, useEffect, useRef, useCallback } = React;
 
       // --- Clean Inline SVG Icons ---
       const Icon = ({ name, className = 'w-4 h-4' }) => {
@@ -272,7 +272,6 @@
       }
 
       // --- OPM 301 Kingman Formula (Multi-server Queue: N Parallel Servers, Single Line) ---
-      // Internal base unit: minutes (/min for rates, min for waiting times)
       function calcKingman({ N, lambdaTotal, mu, cva, cvs }) {
         const capacityRate = N * mu;
         const rho = lambdaTotal / capacityRate;
@@ -362,7 +361,18 @@
       ];
 
       // --- Discrete-Event Multi-Server Queue Simulation (N Parallel Servers, Single Line) ---
-      function MiniQueueVisualizer({ N, lambdaTotal, mu, cva, cvs, rho, theoreticalELq, unstable, rateUnit }) {
+      function MiniQueueVisualizer({
+        N,
+        lambdaTotal,
+        mu,
+        cva,
+        cvs,
+        rho,
+        theoreticalELq,
+        unstable,
+        rateUnit,
+        resetSignal,
+      }) {
         const [isRunning, setIsRunning] = useState(true);
         const [simSpeed, setSimSpeed] = useState(5);
         const [simState, setSimState] = useState(() => ({
@@ -382,20 +392,33 @@
           nextArrivalIn: sampleInterval(1 / lambdaTotal, cva),
         });
 
-        const resetSim = () => {
-          engineRef.current = {
-            simTime: 0,
-            queueCount: 0,
-            servers: Array(N).fill(0),
-            nextArrivalIn: sampleInterval(1 / lambdaTotal, cva),
-          };
-          setSimState({
-            simTime: 0,
-            queueCount: 0,
-            busyCount: 0,
-            serverStates: Array(N).fill(false),
-          });
-        };
+        const resetSim = useCallback(
+          (autoStart = true) => {
+            engineRef.current = {
+              simTime: 0,
+              queueCount: 0,
+              servers: Array(N).fill(0),
+              nextArrivalIn: sampleInterval(1 / lambdaTotal, cva),
+            };
+            setSimState({
+              simTime: 0,
+              queueCount: 0,
+              busyCount: 0,
+              serverStates: Array(N).fill(false),
+            });
+            if (autoStart) {
+              setIsRunning(true);
+            }
+          },
+          [N, lambdaTotal, cva]
+        );
+
+        // Reset and start fresh whenever a preset is selected/changed
+        useEffect(() => {
+          if (resetSignal > 0) {
+            resetSim(true);
+          }
+        }, [resetSignal, resetSim]);
 
         useEffect(() => {
           const eng = engineRef.current;
@@ -543,7 +566,7 @@
                 </div>
 
                 <button
-                  onClick={resetSim}
+                  onClick={() => resetSim(false)}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-[4px] border border-[#B3B6B9] bg-[#F7F8FA] hover:bg-[#E5EAEE] text-[11px] font-bold text-[#003056] cursor-pointer"
                   title="Reset simulation clock to t = 0"
                 >
@@ -995,11 +1018,12 @@
       function App() {
         const [activeTab, setActiveTab] = useState('case');
         const [activePresetId, setActivePresetId] = useState('mp-30');
-        const [rateUnit, setRateUnit] = useState('min'); // 'min' | 'h'
+        const [rateUnit, setRateUnit] = useState('min');
+        const [resetSignal, setResetSignal] = useState(0);
 
         const [N, setN] = useState(30);
-        const [lambdaTotal, setLambdaTotal] = useState(7.43); // stored in /min
-        const [mu, setMu] = useState(0.25); // stored in /min
+        const [lambdaTotal, setLambdaTotal] = useState(7.43);
+        const [mu, setMu] = useState(0.25);
         const [cva, setCva] = useState(1.0);
         const [cvs, setCvs] = useState(1.0);
         const [wqTarget, setWqTarget] = useState(0.33);
@@ -1017,6 +1041,7 @@
           setCva(preset.cva);
           setCvs(preset.cvs);
           setWqTarget(preset.wqTarget);
+          setResetSignal((s) => s + 1);
         };
 
         const handleManualChange = (setter) => (val) => {
@@ -1429,8 +1454,7 @@
                         })}
                       </div>
                       <p className="text-[11px] text-[#003056]/65 mt-2.5 leading-snug">
-                        Rates use <MathBlock tex="\lambda^{\text{total}}" /> and <MathBlock tex="\mu" /> directly; implied
-                        total capacity is <MathBlock tex="N \cdot \mu" />.
+                        Selecting a preset resets and restarts the simulation from <MathBlock tex="t = 0" />.
                       </p>
                     </div>
 
@@ -1637,6 +1661,7 @@
                       theoreticalELq={metrics.ELq}
                       unstable={metrics.unstable}
                       rateUnit={rateUnit}
+                      resetSignal={resetSignal}
                     />
 
                     {/* 3 Big KPI Cards */}
