@@ -45,7 +45,6 @@
         color: #003056;
       }
 
-      /* Custom Range Input Styling (University of Mannheim BWL Palette) */
       input[type='range'] {
         -webkit-appearance: none;
         appearance: none;
@@ -230,6 +229,35 @@
         );
       }
 
+      // --- Stochastic Sampler with Exact Mean & CV (Gamma / Deterministic) ---
+      function sampleGamma(shape) {
+        if (shape < 1) {
+          return sampleGamma(shape + 1) * Math.pow(Math.random() || 1e-10, 1 / shape);
+        }
+        const d = shape - 1 / 3;
+        const c = 1 / Math.sqrt(9 * d);
+        while (true) {
+          let x, v;
+          do {
+            const u1 = Math.random() || 1e-10;
+            const u2 = Math.random();
+            x = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+            v = 1 + c * x;
+          } while (v <= 0);
+          v = v * v * v;
+          const u = Math.random();
+          if (u < 1 - 0.0331 * x * x * x * x) return d * v;
+          if (Math.log(u) < 0.5 * x * x + d * (1 - v + Math.log(v))) return d * v;
+        }
+      }
+
+      function sampleInterval(mean, cv) {
+        if (cv <= 0.001) return mean;
+        const k = 1 / (cv * cv);
+        const theta = mean * cv * cv;
+        return sampleGamma(k) * theta;
+      }
+
       // --- Queueing Math Helpers (Classic G/G/m Kingman VUT Approximation) ---
       function calcKingman({ m, ta, ts, ca, cs }) {
         const lambda = 1 / ta;
@@ -321,92 +349,238 @@
         },
       ];
 
-      // --- Live Mini-Queue Ticker ---
-      function MiniQueueVisualizer({ m, u, ca, cs, unstable }) {
-        const [tick, setTick] = useState(0);
+      // --- Discrete-Event Mini-Queue Simulation with Sim Clock & Speed ---
+      function MiniQueueVisualizer({ m, ta, ts, ca, cs, u, theoreticalLq, unstable }) {
+        const [simSpeed, setSimSpeed] = useState(5); // simulated minutes per real second
+        const [simState, setSimState] = useState(() => ({
+          simTime: 0,
+          queueCount: 0,
+          busyCount: 0,
+          serverStates: Array(m).fill(false),
+        }));
 
+        const engineRef = useRef({
+          simTime: 0,
+          queueCount: 0,
+          servers: Array(m).fill(0), // remaining service time per server (0 = idle)
+          nextArrivalIn: sampleInterval(ta, ca),
+        });
+
+        const resetSim = () => {
+          engineRef.current = {
+            simTime: 0,
+            queueCount: 0,
+            servers: Array(m).fill(0),
+            nextArrivalIn: sampleInterval(ta, ca),
+          };
+          setSimState({
+            simTime: 0,
+            queueCount: 0,
+            busyCount: 0,
+            serverStates: Array(m).fill(false),
+          });
+        };
+
+        // Adjust server array smoothly when m or rates change
+        useEffect(() => {
+          const eng = engineRef.current;
+          if (eng.servers.length < m) {
+            const extra = m - eng.servers.length;
+            const added = Array(extra).fill(0);
+            for (let i = 0; i < extra && eng.queueCount > 0; i++) {
+              eng.queueCount -= 1;
+              added[i] = sampleInterval(ts, cs);
+            }
+            eng.servers = [...eng.servers, ...added];
+          } else if (eng.servers.length > m) {
+            const removed = eng.servers.slice(m);
+            const displaced = removed.filter((rem) => rem > 0).length;
+            eng.servers = eng.servers.slice(0, m);
+            eng.queueCount += displaced;
+          }
+          eng.nextArrivalIn = Math.min(eng.nextArrivalIn, sampleInterval(ta, ca));
+        }, [m, ta, ts, ca, cs]);
+
+        // Advance discrete-event simulation every 100ms
         useEffect(() => {
           const interval = setInterval(() => {
-            setTick((t) => t + 1);
-          }, 650);
+            const eng = engineRef.current;
+            let remainingDt = 0.1 * simSpeed; // simulated minutes elapsed this tick
+            let guard = 0;
+
+            while (remainingDt > 1e-7 && guard < 2000) {
+              guard++;
+              let minServerRem = Infinity;
+              let minServerIdx = -1;
+              for (let i = 0; i < eng.servers.length; i++) {
+                if (eng.servers[i] > 0 && eng.servers[i] < minServerRem) {
+                  minServerRem = eng.servers[i];
+                  minServerIdx = i;
+                }
+              }
+
+              const nextEvent = Math.min(eng.nextArrivalIn, minServerRem);
+              if (nextEvent > remainingDt) {
+                eng.simTime += remainingDt;
+                eng.nextArrivalIn -= remainingDt;
+                for (let i = 0; i < eng.servers.length; i++) {
+                  if (eng.servers[i] > 0) eng.servers[i] -= remainingDt;
+                }
+                remainingDt = 0;
+              } else {
+                eng.simTime += nextEvent;
+                remainingDt -= nextEvent;
+                eng.nextArrivalIn -= nextEvent;
+                for (let i = 0; i < eng.servers.length; i++) {
+                  if (eng.servers[i] > 0) eng.servers[i] -= nextEvent;
+                }
+
+                if (eng.nextArrivalIn <= 1e-7) {
+                  const idleIdx = eng.servers.findIndex((rem) => rem <= 1e-7);
+                  if (idleIdx !== -1) {
+                    eng.servers[idleIdx] = sampleInterval(ts, cs);
+                  } else if (eng.queueCount < 500) {
+                    eng.queueCount += 1;
+                  }
+                  eng.nextArrivalIn = sampleInterval(ta, ca);
+                }
+
+                if (minServerIdx !== -1 && eng.servers[minServerIdx] <= 1e-7) {
+                  if (eng.queueCount > 0) {
+                    eng.queueCount -= 1;
+                    eng.servers[minServerIdx] = sampleInterval(ts, cs);
+                  } else {
+                    eng.servers[minServerIdx] = 0;
+                  }
+                }
+              }
+            }
+
+            const busyCount = eng.servers.filter((rem) => rem > 1e-7).length;
+            setSimState({
+              simTime: eng.simTime,
+              queueCount: eng.queueCount,
+              busyCount,
+              serverStates: eng.servers.map((rem) => rem > 1e-7),
+            });
+          }, 100);
+
           return () => clearInterval(interval);
-        }, []);
+        }, [simSpeed, ta, ts, ca, cs]);
 
-        const jitter = (ca + cs) / 2;
-        const effectiveBusyRatio = unstable ? 1 : Math.min(1, Math.max(0.05, u));
-        const busyCount = Math.min(m, Math.round(effectiveBusyRatio * m));
-
-        const queueDots = unstable
-          ? 12
-          : u < 0.5
-          ? Math.max(0, Math.round(jitter * (tick % 2)))
-          : u < 0.85
-          ? Math.min(8, Math.max(1, Math.round((u - 0.45) * 10 + (tick % 3) * jitter * 0.6)))
-          : Math.min(12, Math.max(4, Math.round((u - 0.7) * 35 + (tick % 2))));
-
-        const displayServers = Math.min(m, 12);
+        const visibleDots = Math.min(simState.queueCount, 14);
+        const overflowDots = Math.max(0, simState.queueCount - 14);
 
         return (
           <div className="bg-white border-[1.5px] border-[#003056] rounded-[4px] p-3.5 shadow-[3px_3px_0px_#003056]">
+            {/* Top Controls & Sim Clock */}
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Icon name="activity" className="w-4 h-4 text-[#003056]" />
-                <span className="text-xs font-bold uppercase tracking-wider text-[#003056]">
-                  Live G/G/{m} Queue Flow
+                <span className="text-xs font-extrabold uppercase tracking-wider text-[#003056]">
+                  Live G/G/{m} Simulation
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[3px] bg-[#E5EAEE] border border-[#003056]/30 text-[11px] font-extrabold text-[#003056] tabular-nums">
+                  <Icon name="clock" className="w-3 h-3 text-[#5F7A36]" />
+                  <span>t = {simState.simTime.toFixed(1)} sim min</span>
                 </span>
               </div>
-              <span className="text-xs font-semibold text-[#003056]/70 tabular-nums">
-                {busyCount} / {m} servers active ({unstable ? '100%+' : `${(u * 100).toFixed(1)}%`} util.)
-              </span>
+
+              {/* Sim Speed Switcher & Reset */}
+              <div className="flex items-center gap-2">
+                <div className="inline-flex items-center bg-[#F7F8FA] p-0.5 rounded-[4px] border border-[#B3B6B9]">
+                  <span className="text-[10px] font-bold uppercase text-[#003056]/65 px-1.5">
+                    Sim/s:
+                  </span>
+                  {[1, 5, 20].map((spd) => (
+                    <button
+                      key={spd}
+                      onClick={() => setSimSpeed(spd)}
+                      className={`px-2 py-0.5 rounded-[3px] text-[11px] font-extrabold tabular-nums transition-colors cursor-pointer ${
+                        simSpeed === spd
+                          ? 'bg-[#003056] text-white'
+                          : 'text-[#003056]/75 hover:text-[#003056]'
+                      }`}
+                      title={`${spd} simulated minute${spd > 1 ? 's' : ''} per real second`}
+                    >
+                      {spd}m/s
+                    </button>
+                  ))}
+                </div>
+                <button
+                  onClick={resetSim}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[4px] border border-[#B3B6B9] bg-[#F7F8FA] hover:bg-[#E5EAEE] text-[11px] font-bold text-[#003056] cursor-pointer"
+                  title="Reset simulation clock to t = 0"
+                >
+                  <Icon name="reset" className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              </div>
             </div>
 
+            {/* Flow Track */}
             <div className="flex items-center gap-2 bg-[#F7F8FA] border border-[#B3B6B9] rounded-[4px] p-2.5 overflow-x-auto">
               {/* Arrivals */}
               <div className="flex flex-col items-center shrink-0 px-1.5">
                 <span className="text-[10px] font-bold uppercase text-[#003056]/70">Arrivals</span>
-                <div className="flex items-center gap-1 mt-1">
+                <div className="flex items-center gap-1 mt-0.5">
                   <span className="w-2.5 h-2.5 rounded-full bg-[#94B166] animate-pulse" />
                   <Icon name="arrow" className="w-3.5 h-3.5 text-[#003056]" />
                 </div>
+                <span className="text-[10px] font-bold text-[#5F7A36] tabular-nums mt-0.5">
+                  {(1 / ta).toFixed(2)}/m
+                </span>
               </div>
 
               {/* Waiting Buffer */}
-              <div className="flex-1 min-w-[130px] bg-white border border-dashed border-[#003056]/50 rounded-[4px] px-2.5 py-2 flex items-center justify-between">
+              <div className="flex-1 min-w-[150px] bg-white border border-dashed border-[#003056]/50 rounded-[4px] px-2.5 py-2 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  {queueDots === 0 ? (
-                    <span className="text-xs italic text-[#B3B6B9]">Empty queue (no wait)</span>
+                  {simState.queueCount === 0 ? (
+                    <span className="text-xs italic text-[#B3B6B9]">Empty queue (0 waiting)</span>
                   ) : (
-                    Array.from({ length: queueDots }).map((_, idx) => (
-                      <span
-                        key={idx}
-                        className={`w-2.5 h-2.5 rounded-full transition-all duration-300 ${
-                          unstable || u >= 0.9
-                            ? 'bg-[#C32E37]'
-                            : u >= 0.78
-                            ? 'bg-amber-500'
-                            : 'bg-[#003056]'
-                        }`}
-                      />
-                    ))
+                    <>
+                      {Array.from({ length: visibleDots }).map((_, idx) => (
+                        <span
+                          key={idx}
+                          className={`w-2.5 h-2.5 rounded-full ${
+                            unstable || u >= 0.9
+                              ? 'bg-[#C32E37]'
+                              : u >= 0.78
+                              ? 'bg-amber-500'
+                              : 'bg-[#003056]'
+                          }`}
+                        />
+                      ))}
+                      {overflowDots > 0 && (
+                        <span className="text-[11px] font-extrabold text-[#C32E37] tabular-nums">
+                          +{overflowDots}
+                        </span>
+                      )}
+                    </>
                   )}
                 </div>
-                <span className="text-[10px] font-bold uppercase text-[#003056]/60 ml-2 shrink-0">
-                  Queue
-                </span>
+
+                <div className="text-right shrink-0">
+                  <div className="text-[11px] font-extrabold text-[#003056] tabular-nums">
+                    {simState.queueCount} in queue
+                  </div>
+                  <div className="text-[10px] font-semibold text-[#003056]/60 tabular-nums">
+                    Kingman Lq: {unstable ? '∞' : theoreticalLq.toFixed(1)}
+                  </div>
+                </div>
               </div>
 
               <Icon name="arrow" className="w-4 h-4 text-[#003056] shrink-0" />
 
               {/* Parallel Servers */}
-              <div className="flex items-center gap-1 shrink-0">
-                {m <= 12 ? (
-                  Array.from({ length: displayServers }).map((_, i) => {
-                    const isBusy = i < busyCount;
-                    return (
+              <div className="flex flex-col items-end shrink-0">
+                <div className="flex items-center gap-1">
+                  {m <= 12 ? (
+                    simState.serverStates.slice(0, 12).map((isBusy, i) => (
                       <div
                         key={i}
                         title={`Server ${i + 1}: ${isBusy ? 'Busy' : 'Idle'}`}
-                        className={`w-5 h-7 rounded-[3px] border text-[10px] font-bold flex items-center justify-center transition-colors duration-300 ${
+                        className={`w-5 h-7 rounded-[3px] border text-[10px] font-bold flex items-center justify-center transition-colors duration-150 ${
                           isBusy
                             ? unstable
                               ? 'bg-[#C32E37] border-[#C32E37] text-white'
@@ -416,28 +590,28 @@
                       >
                         {i + 1}
                       </div>
-                    );
-                  })
-                ) : (
-                  <div className="grid grid-cols-10 gap-1 p-1 bg-white border border-[#B3B6B9] rounded-[3px]">
-                    {Array.from({ length: Math.min(m, 40) }).map((_, i) => {
-                      const isBusy = i < Math.round((busyCount / m) * Math.min(m, 40));
-                      return (
+                    ))
+                  ) : (
+                    <div className="grid grid-cols-10 gap-1 p-1 bg-white border border-[#B3B6B9] rounded-[3px]">
+                      {simState.serverStates.slice(0, 40).map((isBusy, i) => (
                         <span
                           key={i}
-                          className={`w-2.5 h-2.5 rounded-[2px] ${
+                          className={`w-2.5 h-2.5 rounded-[2px] transition-colors duration-150 ${
                             isBusy ? (unstable ? 'bg-[#C32E37]' : 'bg-[#003056]') : 'bg-[#E5EAEE]'
                           }`}
                         />
-                      );
-                    })}
-                    {m > 40 && (
-                      <span className="col-span-10 text-[9px] text-center font-bold text-[#003056]">
-                        +{m - 40} more
-                      </span>
-                    )}
-                  </div>
-                )}
+                      ))}
+                      {m > 40 && (
+                        <span className="col-span-10 text-[9px] text-center font-bold text-[#003056]">
+                          +{m - 40} more
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <span className="text-[10px] font-semibold text-[#003056]/70 tabular-nums mt-1">
+                  {simState.busyCount}/{m} busy (target {(Math.min(1, u) * 100).toFixed(1)}%)
+                </span>
               </div>
             </div>
           </div>
@@ -1374,7 +1548,16 @@
 
                   {/* RIGHT COLUMN: LIVE STAGE */}
                   <section className="lg:col-span-8 space-y-4">
-                    <MiniQueueVisualizer m={m} u={metrics.u} ca={ca} cs={cs} unstable={metrics.unstable} />
+                    <MiniQueueVisualizer
+                      m={m}
+                      ta={ta}
+                      ts={ts}
+                      ca={ca}
+                      cs={cs}
+                      u={metrics.u}
+                      theoreticalLq={metrics.Lq}
+                      unstable={metrics.unstable}
+                    />
 
                     {/* 3 Big KPI Cards */}
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
